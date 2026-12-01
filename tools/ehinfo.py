@@ -120,7 +120,7 @@ def analyse(module, with_setjmp=True):
     img = load(module)
     names = {}
     if module == "as64":
-        for ln in open(build_dir(module).parent / "as64_pdb.tsv"):
+        for ln in open(build_dir(module).parent / "syms.tsv"):
             p = ln.rstrip("\n").split("\t")
             if len(p) >= 4:
                 names[img.base + int(p[0], 16)] = p[3]

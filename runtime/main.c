@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "hle.h"
 #include "host.h"
 #include "proc.h"
 #include "rt.h"

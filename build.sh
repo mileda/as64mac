@@ -52,9 +52,13 @@ if [ ! -x "$PY" ]; then
     for p in python3.13 python3.12 python3.11 python3.10 python3; do
         command -v $p >/dev/null && $p -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && { BASE=$p; break; }
     done
-    [ -n "$BASE" ] || die "needs Python 3.10 or newer: brew install python@3.13"
-    $BASE -m venv .venv
-    .venv/bin/pip install -q -r requirements.txt || die "pip install failed"
+    if [ -n "$BASE" ]; then
+        $BASE -m venv .venv && .venv/bin/pip install -q -r requirements.txt || die "pip install failed"
+    elif command -v uv >/dev/null; then
+        uv venv -q -p 3.13 .venv && uv pip install -q -p .venv/bin/python -r requirements.txt || die "uv install failed"
+    else
+        die "needs Python 3.10 or newer: brew install python@3.13"
+    fi
 fi
 
 mkdir -p build && : > build/build.log

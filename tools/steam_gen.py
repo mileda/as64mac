@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK = os.environ.get('STEAMWORKS_SDK') or sys.exit('tools/steam_gen.py: set STEAMWORKS_SDK to the Steamworks SDK 1.65 '
                                                    "'sdk/public' folder (the one holding steam/)")
 OUT = os.path.join(ROOT, 'build/steam')
-STUB = os.path.join(OUT, 'sdk/inc')  # string.h/stdio.h stand-ins for the Windows target (no Windows SDK here)
+STUB = os.path.join(ROOT, 'tools/steam_stub')  # string.h/stdio.h stand-ins for the Windows target (no Windows SDK here)
 
 # Calls that change the user's Steam account (stats, achievements, leaderboards, cloud files, workshop items,
 # inventory): blocked with AS64MAC_STEAM_WRITE=0 (runtime/steam.cpp; on by default).
@@ -74,7 +74,7 @@ def layouts(text):
 
 
 def main():
-    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(os.path.join(OUT, 'sdk'), exist_ok=True)
     src = headers()
     allcpp = os.path.join(OUT, 'sdk/all.cpp')
     open(allcpp, 'w').write(src)

@@ -23,7 +23,7 @@ The result is a normal arm64 program, `build/as64mac`. It plays with the same AS
 
 ## What you need
 
-- An **Apple Silicon Mac** (M1 or newer), macOS 14 or newer.
+- An **Apple Silicon Mac** (M1 or newer), macOS 13 (Ventura) or newer (developed on the current macOS).
 - **Men of War: Assault Squad 2** in your Steam library.
 - **Steam for Mac**, installed and logged in to that account.
 - About **15 GB** free disk space while building and **20–30 minutes** for the first build.
@@ -103,8 +103,8 @@ Start Steam for Mac and log in, then:
 ./build/as64mac
 ```
 
-It plays like the Windows version: menus, skirmish, multiplayer through Steam lobbies, Steam Workshop mods,
-friends and invites. Your game settings and logs live in `game/profiles` and `game/log`. as64mac's own log is in
+It plays like the Windows version: menus, skirmish and multiplayer through Steam lobbies, with your Steam profile
+and friends. Your game settings and logs live in `game/profiles` and `game/log`. as64mac's own log is in
 `~/Documents/My Games/men of war - assault squad 2/log`.
 
 Useful switches (environment variables):
@@ -121,7 +121,7 @@ Useful switches (environment variables):
 - **"no libsteam_api.dylib from the Mac Steam client"**: open Steam for Mac once and log in.
 - **No Steam features in game (offline)**: Steam must be running *before* you start `build/as64mac`.
 - **AS64 releases a new version**: as64mac is built for one exact `as64.exe`. A new release needs a new as64mac
-  version; the game shows that an update exists, but it can't update itself.
+  version; the translated game can't update itself.
 - **Low frame rate on battery**: macOS may throttle on battery; compare on the charger.
 
 ## How it works (short)

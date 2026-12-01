@@ -26,7 +26,7 @@ The result is a normal arm64 program, `build/as64mac`. It plays with the same AS
 - An **Apple Silicon Mac** (M1 or newer), macOS 13 (Ventura) or newer (developed on the current macOS).
 - **Men of War: Assault Squad 2** in your Steam library.
 - **Steam for Mac**, installed and logged in to that account.
-- About **15 GB** free disk space while building and **20–30 minutes** for the first build.
+- About **2 GB** free disk space. The build takes a few minutes (3.5 min on an M-series Mac with 18 cores).
 - Developer tools (one time):
   ```bash
   xcode-select --install

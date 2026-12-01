@@ -2,7 +2,7 @@
 # Build as64mac from your own game files: lift as64.exe (AS64 1.2.7), its ICU/vcomp DLLs and the vanilla
 # d3dcompiler_47.dll to C, compile them for Apple Silicon with the profile in pgo/ (PGO + ThinLTO), and link
 # build/as64mac. Settings come from local.env (copy local.env.example). See README.md.
-#   sh build.sh            the whole build (~15-25 min the first time)
+#   sh build.sh            the whole build (a few minutes)
 #   sh build.sh check      only check the inputs and tools
 set -e
 cd "$(dirname "$0")"

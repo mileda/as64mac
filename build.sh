@@ -74,11 +74,22 @@ step $PY -I tools/steam_gen.py
 say "symbols (as64.pdb)"
 step $PY -I tools/pdb.py game/as64.pdb build/syms.tsv
 
-for m in as64 icuuc77 icuin77 vcomp140; do
-    say "lifting $m"
+MODS="as64 icuuc77 icuin77 vcomp140"
+for m in $MODS; do
+    say "analysing $m"
     step $PY -I tools/discover.py $m
     step $PY -I tools/ehinfo.py $m
     step $PY -I tools/memorder.py $m
+done
+# The inline caches (tools/icache_sites.txt) only call functions listed in build/fn_table.c (lift.py is_lifted),
+# which comes from the lifted modules: on a first build, lift once for the list, then again with the caches.
+if [ ! -f build/fn_table.c ]; then
+    say "lifting (first pass, for the function list)"
+    for m in $MODS; do step $PY -I tools/lift_all.py $m; done
+    step $PY -I tools/fn_table.py build/fn_table.c $MODS
+fi
+for m in $MODS; do
+    say "lifting $m"
     step $PY -I tools/lift_all.py $m
 done
 

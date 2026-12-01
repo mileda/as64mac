@@ -1,0 +1,10 @@
+/build/
+/game/
+/.venv/
+/local.env
+/d3dc/gen/
+__pycache__/
+*.pyc
+.DS_Store
+/docs/
+/CLAUDE.md

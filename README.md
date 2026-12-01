@@ -32,9 +32,9 @@ The result is a normal arm64 program, `build/as64mac`. It plays with the same AS
   xcode-select --install
   ```
   ```bash
-  brew install sdl2 sevenzip
+  brew install sdl2 sevenzip python@3.13
   ```
-  (Homebrew: https://brew.sh. Python 3 comes with the Xcode tools.)
+  (Homebrew: https://brew.sh. The translator needs Python 3.10 or newer; macOS's own is older.)
 
 ## 1. Get the game's Windows files
 

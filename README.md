@@ -14,7 +14,11 @@ for ARM64 on your own Mac. The Windows APIs the game calls are reimplemented her
 | Miles sound | Core Audio |
 | files, threads, sockets (kernel32, ws2_32) | macOS directly |
 
-The result is a normal arm64 program, `build/as64mac`. It plays with the same AS64 1.2.7 as Windows players.
+The result is a normal arm64 program, `build/as64mac`.
+
+> **Version note:** as64mac is built for **AS64 1.2.7**. AS64 1.2.8 came out on 2026-12-01. Multiplayer needs the same
+> AS64 version on both sides, so you can only play online with players who are still on 1.2.7 until as64mac is ported
+> to 1.2.8.
 
 > This repository contains **no game code and no game data**. You need your own copy of Men of War: Assault Squad 2
 > on Steam. The build translates *your* files on *your* Mac.
@@ -89,8 +93,8 @@ log is in `build/build.log`.
 What the build does:
 
 1. It checks your `as64.exe`, its DLLs and the vanilla `d3dcompiler_47.dll` against known SHA-256 hashes.
-2. It makes `game/`, a folder of links to your AS2 and AS64 files. The game writes its logs, profiles and shader
-   cache there, never into the Steam folder.
+2. It makes `game/`, a folder of links to your AS2 and AS64 files. Nothing is ever written into your AS2 or AS64
+   folders.
 3. It translates `as64.exe`, ICU 77 and vcomp140 (x86-64), plus the 32-bit `d3dcompiler_47.dll` the shader
    compiler helper runs, into C.
 4. It compiles everything with profile-guided optimisation (the profile is in `pgo/`) and links `build/as64mac`.
@@ -104,8 +108,15 @@ Start Steam for Mac and log in, then:
 ```
 
 It plays like the Windows version: menus, skirmish and multiplayer through Steam lobbies, with your Steam profile
-and friends. Your game settings and logs live in `game/profiles` and `game/log`. as64mac's own log is in
-`~/Documents/My Games/men of war - assault squad 2/log`.
+and friends. As on Windows, your settings, profiles, saves, logs and shader cache are in
+`~/Documents/My Games/men of war - assault squad 2/`. as64mac's own log is `log/as64mac.log` there.
+
+**The first launch is slow.** macOS compiles about 2,600 shaders for Metal the first time a new `build/as64mac` runs.
+In our test that took about 1.5 minutes before the menu appeared, and AS64 wrote a `hang_*.txt` report into the log
+folder while it waited. Let it finish. We have not yet measured whether the second launch is fast.
+
+**"AS64 1.2.8 is available … Update now?"**: AS64 asks this at start. Answer either way: as64mac never installs
+updates (the translated game can only run the `as64.exe` it was built from).
 
 Useful switches (environment variables):
 
@@ -121,7 +132,7 @@ Useful switches (environment variables):
 - **"no libsteam_api.dylib from the Mac Steam client"**: open Steam for Mac once and log in.
 - **No Steam features in game (offline)**: Steam must be running *before* you start `build/as64mac`.
 - **AS64 releases a new version**: as64mac is built for one exact `as64.exe`. A new release needs a new as64mac
-  version; the translated game can't update itself.
+  version; the translated game can't update itself. Online play needs the same AS64 version as the other players.
 - **Low frame rate on battery**: macOS may throttle on battery; compare on the charger.
 
 ## How it works (short)

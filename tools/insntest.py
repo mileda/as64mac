@@ -26,7 +26,7 @@ from pe import ROOT  # noqa: E402
 
 OUT = ROOT / "build" / "insntest"
 SCR_BASE, SCR_SIZE = 0x200000000, 0x100000
-IMG_BASE, IMG_SIZE = 0x140000000, 0x1b44000  # main() sets them from --module
+IMG_BASE, IMG_SIZE = 0x140000000, 0x250e000  # main() sets them from --module
 STATE_FMT = "<16QQII512s"
 TEST_FMT = "<QII3Q3II" + STATE_FMT[1:]
 RES_FMT = "<" + STATE_FMT[1:] + "384s"

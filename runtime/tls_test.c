@@ -13,13 +13,13 @@
 #include "rt.h"
 
 #define EXE_BASE 0x140000000ull
-// as64.exe AS64 1.2.7 (build/syms.tsv)
-#define THEAP_DEFAULT 0x140e863e0ull  // _mi_theap_default(): the calling thread's default theap
-#define THEAP_EMPTY 0x1410e2c80ull    // _mi_theap_empty
-#define THEAP_ZALLOC 0x140e870e0ull   // mi_theap_zalloc(theap, size)
-#define MI_FREE 0x140e86810ull        // mi_free(p)
-#define SUBPROC_THREADS (0x1416d3480ull + 0x560)  // mi_process_subproc_main.thread_count (mi_tld_free: lock dec [rax+0x560])
-#define TLREGDTOR 0x140f38940ull      // __tlregdtor(func): a thread_local destructor of the calling thread
+// as64.exe AS64 1.2.8 (build/syms.tsv)
+#define THEAP_DEFAULT 0x140ec8dc0ull  // _mi_theap_default(): the calling thread's default theap
+#define THEAP_EMPTY 0x141128040ull    // _mi_theap_empty
+#define THEAP_ZALLOC 0x140ec9ac0ull   // mi_theap_zalloc(theap, size)
+#define MI_FREE 0x140ec91f0ull        // mi_free(p)
+#define SUBPROC_THREADS (0x14209be00ull + 0x560)  // mi_process_subproc_main.thread_count (mi_tld_free: lock dec [rax+0x560])
+#define TLREGDTOR 0x140f7b320ull      // __tlregdtor(func): a thread_local destructor of the calling thread
 
 void crt_init(int argc, char **argv, const char *exe_path);
 uint64_t crt_alias(const char *dll, const char *name);

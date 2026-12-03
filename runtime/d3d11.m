@@ -1386,6 +1386,15 @@ COM_METHOD(d3d11, IDXGISwapChain, Present) {  // (this, sync interval, flags)
     static double prev_end;
     double pt0 = CACurrentMediaTime(), pt_res = 0, pt_draw = 0;
     if (prev_end && pt0 - prev_end > 1.0) fprintf(stderr, "[d3d11] stall: %.1f s since the last Present returned (game did not present), up %.2f\n", pt0 - prev_end, pt0);
+    // The game's own multiplayer quality drop (mp_quantjob.cpp ReduceVideoQuality, docs/TODO.md 93) only shows a chat
+    // notice: log when its two first steps change. FrameCopied<int32> live value at +0x10 (build/syms.tsv, AS64 1.2.8).
+    static int32_t q_light = -1, q_water = -1;
+    int mapped = rt_image_base(0x14132e2e0ull) == 0x140000000ull;  // not in a test without as64.exe
+    int32_t ql = mapped ? *(volatile int32_t *)(uintptr_t)(0x14132e2e0ull + 0x10) : -1;
+    int32_t qw = mapped ? *(volatile int32_t *)(uintptr_t)(0x141334ea8ull + 0x10) : -1;
+    if (mapped && (ql != q_light || qw != q_water) && q_light >= 0)
+        fprintf(stderr, "[d3d11] quality changed: lighting %d -> %d, water %d -> %d at present %d (up %.2f)\n", q_light, ql, q_water, qw, PRESENTS, pt0);
+    q_light = ql, q_water = qw;
     int pt_hidden = 0;
     @autoreleasepool {
         CAMetalLayer *l = HOBJ[rd64(ARG(0) + SC_LAYER)];
@@ -1477,7 +1486,7 @@ COM_METHOD(d3d11, IDXGISwapChain, Present) {  // (this, sync interval, flags)
         static int bn, binit, b0 = 2400;
         if (!binit++) burst = getenv("AS64MAC_FRAME_BURST"), b0 = getenv("AS64MAC_FRAME_BURST_AT") ? atoi(getenv("AS64MAC_FRAME_BURST_AT")) : 2400;
         // AS64MAC_POKE32=<guest addr>=<value>: diagnostic only, writes a 32-bit value at present 600 (e.g. the r_overlap
-        // console variable, 0x141a13028 in 1.2.2, 0x141a1b1b8 in 1.2.7, which registers lazily after startup.at runs; TODO 77).
+        // console variable, 0x141a13028 in 1.2.2, 0x141a1b1b8 in 1.2.7 (1.2.8: not looked up), which registers lazily after startup.at runs; TODO 77).
         static int pokes;
         if (pokes++ == 600) {
             const char *p = getenv("AS64MAC_POKE32");
@@ -1998,7 +2007,7 @@ COM_METHOD(d3d11, ID3D11DeviceContext, CopyResource) {  // (this, dst, src)
         static int n;
         if (n++ < 4) {
             fprintf(dbgf(), "p%d CopyResource video, stack code:", PRESENTS);
-            for (int i = 0, k = 0; i < 400 && k < 12; i++) { uint64_t v = rd64(c->rsp + 8 * (uint64_t)i); if (v >= 0x140001000ull && v < 0x141b44000ull) fprintf(dbgf(), " %#llx", (unsigned long long)v), k++; }
+            for (int i = 0, k = 0; i < 400 && k < 12; i++) { uint64_t v = rd64(c->rsp + 8 * (uint64_t)i); if (v >= 0x140001000ull && v < 0x14250e000ull) fprintf(dbgf(), " %#llx", (unsigned long long)v), k++; }
             fprintf(dbgf(), "\n");
         }
     }

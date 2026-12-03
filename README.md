@@ -1,6 +1,6 @@
 # as64mac
 
-**Men of War: Assault Squad 2 — AS64 1.2.7, running natively on Apple Silicon Macs.**
+**Men of War: Assault Squad 2 — AS64 1.2.8, running natively on Apple Silicon Macs.**
 
 No Wine, no CrossOver, no Rosetta, no emulator. The game's 64-bit Windows code (`as64.exe` from the
 [AS64](https://github.com/Pannoniae/as64) community release) is translated **ahead of time** into C and compiled
@@ -16,9 +16,9 @@ for ARM64 on your own Mac. The Windows APIs the game calls are reimplemented her
 
 The result is a normal arm64 program, `build/as64mac`.
 
-> **Version note:** as64mac is built for **AS64 1.2.7**. AS64 1.2.8 came out on 2026-12-01. Multiplayer needs the same
-> AS64 version on both sides, so you can only play online with players who are still on 1.2.7 until as64mac is ported
-> to 1.2.8.
+> **Version note:** as64mac is built for exactly **AS64 1.2.8** (the current release). Multiplayer needs the same AS64
+> version on both sides. When AS64 releases a new version, as64mac has to be ported to it before online play works
+> with players who updated.
 
 > This repository contains **no game code and no game data**. You need your own copy of Men of War: Assault Squad 2
 > on Steam. The build translates *your* files on *your* Mac.
@@ -55,16 +55,16 @@ steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir "$HOME/Games/Me
 (It asks for your password and Steam Guard code.) Copying the game folder from a Windows PC or a CrossOver
 bottle works too. This folder is only read, never written.
 
-## 2. Get AS64 1.2.7
+## 2. Get AS64 1.2.8
 
-Download `AS64.7z` from the [AS64 1.2.7 release](https://github.com/Pannoniae/as64/releases/tag/1.2.7) and unpack it
+Download `AS64.7z` from the [AS64 1.2.8 release](https://github.com/Pannoniae/as64/releases/tag/1.2.8) and unpack it
 into a folder of its own:
 
 ```bash
-mkdir -p "$HOME/Games/AS64-1.2.7" && 7zz x -o"$HOME/Games/AS64-1.2.7" ~/Downloads/AS64.7z
+mkdir -p "$HOME/Games/AS64-1.2.8" && 7zz x -o"$HOME/Games/AS64-1.2.8" ~/Downloads/AS64.7z
 ```
 
-It must be exactly **1.2.7**: the build checks the files and stops on any other version.
+It must be exactly **1.2.8**: the build checks the files and stops on any other version.
 
 ## 3. Get the Steamworks SDK 1.65
 
@@ -111,11 +111,16 @@ It plays like the Windows version: menus, skirmish and multiplayer through Steam
 and friends. As on Windows, your settings, profiles, saves, logs and shader cache are in
 `~/Documents/My Games/men of war - assault squad 2/`. as64mac's own log is `log/as64mac.log` there.
 
-**The first launch is slow.** macOS compiles about 2,600 shaders for Metal the first time a new `build/as64mac` runs.
-In our test that took about 1.5 minutes before the menu appeared, and AS64 wrote a `hang_*.txt` report into the log
-folder while it waited. Let it finish. We have not yet measured whether the second launch is fast.
+**The first launch is slow, once.** Two one-time jobs run before the menu:
 
-**"AS64 1.2.8 is available … Update now?"**: AS64 asks this at start. Answer either way: as64mac never installs
+- AS64 compiles its ~2,300 shader variants (HLSL) into its shader cache, as it does on Windows the first time.
+- macOS compiles those shaders for Metal (about 35 s of compiling on an M5 Pro; the first menu of a fresh clone took
+  about 1.5 minutes in our test). macOS caches the result, so later launches skip it. When exactly macOS reuses that
+  cache for a new build or folder we have not pinned down; expect the slow start once in a while after rebuilding.
+
+AS64 may write a `hang_*.txt` report into its log folder while it waits; that is expected. Let it finish.
+
+**"AS64 x.y.z is available … Update now?"**: AS64 asks this at start when a newer release exists. Answer either way: as64mac never installs
 updates (the translated game can only run the `as64.exe` it was built from).
 
 Useful switches (environment variables):
@@ -127,7 +132,7 @@ Useful switches (environment variables):
 
 ## Troubleshooting
 
-- **"different file: …as64.exe"**: your AS64 is not 1.2.7, or your AS2 files are not the current Steam version.
+- **"different file: …as64.exe"**: your AS64 is not 1.2.8, or your AS2 files are not the current Steam version.
   Download them again.
 - **"no libsteam_api.dylib from the Mac Steam client"**: open Steam for Mac once and log in.
 - **No Steam features in game (offline)**: Steam must be running *before* you start `build/as64mac`.

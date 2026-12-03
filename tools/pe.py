@@ -15,7 +15,7 @@ DEFAULT_GAME_DIR = Path(__file__).resolve().parent.parent / "game"
 # short name -> (file in the game dir, guest base). as64.exe has no relocations: it must sit at 0x140000000. The DLLs
 # prefer 0x180000000 (inside the dyld shared cache on arm64 macOS) and are rebased via their DIR64 relocations.
 MODULES = {
-    "as64": ("as64.exe", 0x140000000),        # size 0x1b44000 (1.2.7)
+    "as64": ("as64.exe", 0x140000000),        # size 0x250e000 (1.2.8)
     "icuuc77": ("icuuc77.dll", 0x150000000),  # size 0x274000
     "icuin77": ("icuin77.dll", 0x150400000),  # size 0x371000
     "icudt77": ("icudt77.dll", 0x150800000),  # size 0x1e6e000, data only
@@ -150,5 +150,5 @@ if __name__ == "__main__":  # self-check: every module loads at its base, ranges
         assert b <= c, f"{m} overlaps {n}"
     assert spans[-1][1] <= 0x180000000, "module range reaches the dyld shared cache"
     as64 = load("as64")
-    assert as64.u64(0x141aee000) == 1 and as64.section_of(as64.u64(0x141aee008)) == ".text"  # .gem: count, then code
+    assert as64.u64(0x1424b8000) == 1 and as64.section_of(as64.u64(0x1424b8008)) == ".text"  # .gem: count, then code
     print("ok")

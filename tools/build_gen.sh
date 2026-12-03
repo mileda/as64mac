@@ -6,9 +6,11 @@
 #   sh tools/build_gen.sh [module]
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
 MOD=${1:-as64}
-GEN=$ROOT/build/$MOD/gen
-OBJ=$ROOT/build/$MOD/obj
+# relative: PGO names a file's static functions by the path it was compiled as, so the profile in pgo/ fits any clone
+GEN=build/$MOD/gen
+OBJ=build/$MOD/obj
 mkdir -p "$OBJ"
 export ROOT GEN OBJ XFLAGS FORCE OPT WFLAGS
 ls "$GEN"/*.c | xargs -P "$(sysctl -n hw.ncpu)" -n 1 sh -c '

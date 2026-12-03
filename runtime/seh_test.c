@@ -25,23 +25,23 @@
 #include "rt.h"
 
 #define EXE_BASE 0x140000000ull
-// as64.exe AS64 1.2.8 (build/as64_pdb.tsv)
-#define SET_THREAD_NAME 0x140202990ull  // eTaskThread::SetThreadName(id, name): RaiseException in __try/__except
-#define SET_THREAD_NAME_EXCEPT 0x1402029e9ull
-#define RAWRUNPROTECTED 0x140f1b9f0ull  // luaD_rawrunprotected(L, f, ud): setjmp, f(L, ud); L->errorJmp at +0x70
-#define LUAD_THROW 0x140f1b960ull       // luaD_throw(L, status): longjmp to L->errorJmp
-#define LOAD_MSG_SET 0x140d94c50ull     // xercesc XMLPlatformUtils::loadAMsgSet: fgMemoryManager->allocate(0x18) in a
+// as64.exe AS64 1.2.10 (build/syms.tsv)
+#define SET_THREAD_NAME 0x14020b290ull  // eTaskThread::SetThreadName(id, name): RaiseException in __try/__except
+#define SET_THREAD_NAME_EXCEPT 0x14020b2e9ull
+#define RAWRUNPROTECTED 0x140f26dc0ull  // luaD_rawrunprotected(L, f, ud): setjmp, f(L, ud); L->errorJmp at +0x70
+#define LUAD_THROW 0x140f26d30ull       // luaD_throw(L, status): longjmp to L->errorJmp
+#define LOAD_MSG_SET 0x140d9f350ull     // xercesc XMLPlatformUtils::loadAMsgSet: fgMemoryManager->allocate(0x18) in a
                                         // try: catch (OutOfMemoryException &) { throw; } catch (...) { return 0; }
-#define FG_MEMORY_MANAGER 0x1416ec1d0ull
-#define FG_USER_PANIC_HANDLER 0x1416ec1d8ull  // the catch (...) calls its panic(this, reason)
-#define CXX_THROW 0x140f7cc50ull        // _CxxThrowException(object, ThrowInfo)
-#define TI_BAD_ALLOC 0x1412fb260ull     // _TI2?AVbad_alloc@std@@
-#define TI_OUT_OF_MEMORY 0x1412fbb78ull // _TI2?AVOutOfMemoryException@xercesc_3_3@@
-#define VCRT_INITIALIZE 0x140f7def0ull  // __vcrt_initialize: the per-thread data FH4 keeps the exception in
-#define CAN_SEND 0x140385710ull        // eFilterRule_NotOftenThan::CanSend(this): [this+0x10] != 0 -> QueryPerformanceCounter,
+#define FG_MEMORY_MANAGER 0x141706918ull
+#define FG_USER_PANIC_HANDLER 0x1417068f0ull  // the catch (...) calls its panic(this, reason)
+#define CXX_THROW 0x140f87d80ull        // _CxxThrowException(object, ThrowInfo)
+#define TI_BAD_ALLOC 0x141314398ull     // _TI2?AVbad_alloc@std@@
+#define TI_OUT_OF_MEMORY 0x141314cb0ull // _TI2?AVOutOfMemoryException@xercesc_3_3@@
+#define VCRT_INITIALIZE 0x140f89020ull  // __vcrt_initialize: the per-thread data FH4 keeps the exception in
+#define CAN_SEND 0x140393e80ull        // eFilterRule_NotOftenThan::CanSend(this): [this+0x10] != 0 -> QueryPerformanceCounter,
                                         // then idiv by the performance frequency
-#define PERF_FREQ 0x141301f18ull
-#define TRY_UNPACK 0x140b43e50ull       // Steam::eSteamCloudArchive::TryUnpackInto (__try/__except): sub rsp,28 / call / jmp / xor al,al /
+#define PERF_FREQ 0x14131af18ull
+#define TRY_UNPACK 0x140b56bd0ull       // Steam::eSteamCloudArchive::TryUnpackInto (__try/__except): sub rsp,28 / call / jmp / xor al,al /
                                         // add rsp,28 / ret
 
 void crt_init(int argc, char **argv, const char *exe_path);
@@ -104,7 +104,7 @@ static int panics;
 HOST(seh_test, panic) { panics++; }
 HOST(seh_test, galloc) { ret_i64(c, P64(malloc(ARG(1)))); }  // Core::Memory::s_allocator slot 4: (this, size, 0)
 HOST(seh_test, gfree) { free((void *)(uintptr_t)ARG(1)); }   // slot 6: (this, pointer)
-#define CORE_ALLOCATOR 0x142097a48ull  // Core::Memory::s_allocator (the game's std::allocator goes through it)
+#define CORE_ALLOCATOR 0x1420b2a90ull  // Core::Memory::s_allocator (the game's std::allocator goes through it)
 HOST(seh_test, uef) {  // the top-level filter: (EXCEPTION_POINTERS *)
     uint64_t rec = rd64(ARG(0));
     printf("     top-level filter: code %#x, %u arguments, at %#llx (%#llx %#llx)\n", rd32(rec), rd32(rec + 0x18),
@@ -311,7 +311,7 @@ int main(int argc, char **argv) {
         wr64(P64(ctx) + 0x98, s);
         h = K("RtlVirtualUnwind", N(1, base, TRY_UNPACK + 9, fe, P64(ctx), P64(&data), P64(&frame), 0));
         CHECK("RtlVirtualUnwind after the call: its __C_specific_handler, rip, rsp, frame",
-              h == 0x140f7c900ull && data && rd64(P64(ctx) + 0xf8) == stack[5] && rd64(P64(ctx) + 0x98) == s + 0x30 && frame == s, 1);
+              h == 0x140f87a30ull && data && rd64(P64(ctx) + 0xf8) == stack[5] && rd64(P64(ctx) + 0x98) == s + 0x30 && frame == s, 1);
         wr64(P64(ctx) + 0x98, s), h = 1;
         h = K("RtlVirtualUnwind", N(1, base, TRY_UNPACK + 0xd, fe, P64(ctx), P64(&data), P64(&frame), 0));
         CHECK("  in the epilog (add rsp,28 / ret): no handler, same caller", h == 0 && rd64(P64(ctx) + 0xf8) == stack[5] && rd64(P64(ctx) + 0x98) == s + 0x30, 1);
@@ -536,8 +536,8 @@ int main(int argc, char **argv) {
 
         // the msvcp140 throwers bind to the exe's own (tools/crt_alias.py SAME), lifted
         uint64_t xlen = crt_alias("MSVCP140.dll", "?_Xlength_error@std@@YAXPEBD@Z"), tce = crt_alias("MSVCP140.dll", "?_Throw_Cpp_error@std@@YAXH@Z");
-        CHECK("crt_alias ?_Xlength_error -> as64.exe std::_Xlength_error", xlen, 0x140f73e60ull);
-        CHECK("crt_alias ?_Throw_Cpp_error -> as64.exe std::_Throw_Cpp_error", tce, 0x140f79590ull);
+        CHECK("crt_alias ?_Xlength_error -> as64.exe std::_Xlength_error", xlen, 0x140f7f440ull);
+        CHECK("crt_alias ?_Throw_Cpp_error -> as64.exe std::_Throw_Cpp_error", tce, 0x140f846c0ull);
         CHECK("  both in FN_TABLE", rt_lookup(xlen) && rt_lookup(tce), 1);
         for (int k = 0; k < 2; k++) {  // each throws a C++ exception: nothing catches it -> the top-level filter (a child)
             fflush(stdout);
@@ -587,7 +587,7 @@ int main(int argc, char **argv) {
         memset(mtx, 0, sizeof mtx), memset(cond, 0, sizeof cond);
         wr32(P64(mtx), 1);  // _Mtx_plain
         CW_MTX = P64(mtx), CW_COND = P64(cond);
-        G(0x140f7a230ull /* the exe's _Mtx_lock */, P64(mtx));
+        G(0x140f85360ull /* the exe's _Mtx_lock */, P64(mtx));
         uint32_t tid = (uint32_t)K("GetCurrentThreadId", 0, NULL);
         pthread_t th;
         pthread_create(&th, NULL, cnd_waker, NULL);
@@ -596,7 +596,7 @@ int main(int argc, char **argv) {
         CHECK("_Cnd_wait: the waker took the free mutex, then woke it: returns 0", rc == 0 && cw_saw_free, 1);
         CHECK("  owner and count back", rd32(P64(mtx) + 0x48) == tid && rd32(P64(mtx) + 0x4c) == 1, 1);
         CHECK("  the SRW lock held again", (uint32_t)K("TryAcquireSRWLockExclusive", N(P64(mtx) + 0x10)), 0);
-        G(0x140f7a2c0ull /* _Mtx_unlock */, P64(mtx));
+        G(0x140f853f0ull /* _Mtx_unlock */, P64(mtx));
         CHECK("  _Mtx_unlock after it frees the lock", (uint32_t)K("TryAcquireSRWLockExclusive", N(P64(mtx) + 0x10)), 1);
     }
 

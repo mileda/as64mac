@@ -223,6 +223,26 @@ HOST(kernel32, CompareStringW) {
     ret_i32(c, na < nb ? 1 : na > nb ? 3 : 2);
 }
 
+// CompareStringOrdinal(s1, n1, s2, n2, ignore case) -> CSTR_LESS_THAN 1 / EQUAL 2 / GREATER 3, 0 on bad arguments.
+// Code-unit order; ignore case compares the upper-case forms (Windows: RtlUpcaseUnicodeChar, one code unit at a time).
+// Callers (AS64 1.2.10): Multiplayer::isPathUnder, eFilesService::eFileList::CheckPaths (shared match files).
+HOST(kernel32, CompareStringOrdinal) {
+    const uint16_t *a = ARG_PTR(0), *b = ARG_PTR(2);
+    int32_t na = (int32_t)ARG(1), nb = (int32_t)ARG(3);
+    if ((!a && na) || (!b && nb)) return set_last_error(c, 87), ret_i32(c, 0);
+    if (na < 0) na = (int32_t)wlen(a);
+    if (nb < 0) nb = (int32_t)wlen(b);
+    int ic = (uint32_t)ARG(4) != 0;
+    locale_t l = nls_locale();
+    for (int32_t i = 0; i < na && i < nb; i++) {
+        uint32_t x = a[i], y = b[i];
+        if (ic && (x < 0xd800 || x >= 0xe000)) x = (uint32_t)towupper_l(x, l);
+        if (ic && (y < 0xd800 || y >= 0xe000)) y = (uint32_t)towupper_l(y, l);
+        if (x != y) return ret_i32(c, x < y ? 1 : 3);
+    }
+    ret_i32(c, na < nb ? 1 : na > nb ? 3 : 2);
+}
+
 // ---- FormatMessageA/W(flags, source, message id, language, buffer, size, arguments). Callers: the STL's
 // system_category().message(), zlib gz_strwinerror, Lua's loadlib, dxerr (HRESULT descriptions; it has its own table
 // when this fails). FROM_SYSTEM: Windows' en-US text for the codes below; HRESULT_FROM_WIN32 (0x8007xxxx) maps to the

@@ -141,6 +141,12 @@ int main(void) {
     CHECK("GetProcessTimes(current): started before now, some user time", K(GetProcessTimes, (uint64_t)-1, P64(&times[0]), P64(&times[1]), P64(&times[2]), P64(&times[3])) == 1 &&
           times[0] > 116444736000000000ull + 17000000000000000ull && times[3] > 0);
 
+    {  // CompareStringOrdinal (AS64 1.2.10: shared match file paths)
+        CHECK("CompareStringOrdinal: equal ignoring case", (uint32_t)K(CompareStringOrdinal, P64(u"Saves\\a.SAV"), -1, P64(u"saves\\A.sav"), -1, 1) == 2);
+        CHECK("CompareStringOrdinal: case counts otherwise ('S' < 's')", (uint32_t)K(CompareStringOrdinal, P64(u"S"), -1, P64(u"s"), -1, 0) == 1);
+        CHECK("CompareStringOrdinal: lengths given, prefix is less", (uint32_t)K(CompareStringOrdinal, P64(u"abc"), 2, P64(u"abc"), 3, 0) == 1);
+        CHECK("CompareStringOrdinal: NULL with a length -> 0", (uint32_t)K(CompareStringOrdinal, 0, 3, P64(u"a"), 1, 0) == 0);
+    }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

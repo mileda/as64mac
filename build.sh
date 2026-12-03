@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build as64mac from your own game files: lift as64.exe (AS64 1.2.8), its ICU/vcomp DLLs and the vanilla
+# Build as64mac from your own game files: lift as64.exe (AS64 1.2.10), its ICU/vcomp DLLs and the vanilla
 # d3dcompiler_47.dll to C, compile them for Apple Silicon with the profile in pgo/ (PGO + ThinLTO), and link
 # build/as64mac. Settings come from local.env (copy local.env.example). See README.md.
 #   sh build.sh            the whole build (a few minutes)
@@ -35,14 +35,14 @@ while read -r sum where file; do
     got=$(shasum -a 256 "$d/$file" 2>/dev/null | cut -d' ' -f1)
     [ "$got" = "$sum" ] || { echo "  different file: $d/$file"; bad=1; }
 done <<EOF
-558f0902ef5a5d3184d7319d8013390046e52fe7bba5c6956c8a1e56e6112d30 as64 as64.exe
-679a9fce3cd1bbb6786b0e6adc2fb55a21e007049881ccc96b9d1e104f18d8f0 as64 as64.pdb
+0796cad9720289909323ed82309e88c285f537ee50715353cc8578d599c35646 as64 as64.exe
+204c91c45c9dcc6505d08753007e6b08fb738930b60563a6b117b4e4863a3793 as64 as64.pdb
 c32696ca01b35c1b26a9146f3fd7544abbbec9586a6ef30765e618ed9c0f486d as64 icuuc77.dll
 9c3773bbe7ddafdf7aaa0ac2d40d310e043f144028bef3a22ea2da3a8bcf4cc4 as64 icuin77.dll
 95d4ce4a6802d1e18b5e0e1722cc30ea72ca7e033f83828f05c0b7b993fe7cbf as64 vcomp140.dll
 61dd8e1f6f0cc0c14e57371843c086674b3b7ca5db05381bb42e026c3fdd8686 as2 d3dcompiler_47.dll
 EOF
-[ $bad = 0 ] || die "these are not AS64 1.2.8 / the current Steam AS2 files (README: Requirements)"
+[ $bad = 0 ] || die "these are not AS64 1.2.10 / the current Steam AS2 files (README: Requirements)"
 echo "ok"
 [ "$1" = check ] && exit 0
 

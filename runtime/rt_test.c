@@ -40,8 +40,8 @@ static void check(const char *what, int ok) {
 }
 
 #define G(rva) (0x140000000ull + (rva))  // build/syms.tsv
-enum { STRLEN = 0xfd6610, MEMCMP = 0xfd5a20, STRCMP = 0xfd6760, MEMSET = 0xfd61d0, SQRT = 0xfbf720, SINF = 0xfd06e0,
-       POWF = 0xfcef40, CONTROL87 = 0xfa33c0, DYN_TLS_INIT = 0xf7ad70 };
+enum { STRLEN = 0xfe1720, MEMCMP = 0xfe0b30, STRCMP = 0xfe1870, MEMSET = 0xfe12e0, SQRT = 0xfca830, SINF = 0xfdb7f0,
+       POWF = 0xfda050, CONTROL87 = 0xfae4e0, DYN_TLS_INIT = 0xf85ea0 };
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: rt_test path/to/as64.exe\n"); return 2; }

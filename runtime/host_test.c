@@ -12,7 +12,7 @@
 #include "proc.h"
 
 #define G(rva) (0x140000000ull + (rva))  // build/syms.tsv
-enum { QSORT = 0xfc8720, SINF = 0xfd06e0, STRLEN = 0xfd6610 };
+enum { QSORT = 0xfd3830, SINF = 0xfdb7f0, STRLEN = 0xfe1720 };
 
 static int fails;
 #define CHECK(name, got, want)                                                                                         \

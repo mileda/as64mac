@@ -371,6 +371,9 @@ int main(void) {
         uint64_t l2 = rt_heapalloc_live();
         K(HeapFree, heap, 0, p);
         CHECK("HeapAlloc live bytes: +1000, realloc +4000, free back", l1 - l0 == 1000 && l2 - l0 == 5000 && rt_heapalloc_live() == l0, 1);
+        uint64_t hs[5] = {40}, hp[2] = {0, 0};
+        CHECK("GetProcessHeaps: one heap, the process heap", (uint32_t)K(GetProcessHeaps, 2, P64(hp)) == 1 && hp[0] == heap, 1);
+        CHECK("HeapSummary: allocated = live HeapAlloc bytes, committed >= it", (uint32_t)K(HeapSummary, heap, 0, P64(hs)) == 1 && hs[1] == rt_heapalloc_live() && hs[2] >= hs[1], 1);
     }
 
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);

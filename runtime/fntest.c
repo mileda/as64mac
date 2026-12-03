@@ -18,10 +18,10 @@ typedef struct { uint64_t fn; uint32_t kind, pad; uint64_t a, b; } Test;
 // kind: 0 f(f32) 1 f(f32,f32) 2 f(f64) 3 f(f64,f64) 4 u32 f(u32,u32) (result: eax | x87 control word << 32)
 typedef struct { uint64_t r; uint32_t status, mxcsr; } Res;  // status: 0 returned, 1 reached an import, 2 bad rsp, 3 fault
 
-#define USE_FMA3_LIB 0x14138d96cull  // build/syms.tsv: __use_fma3_lib, __fma3_is_available
-#define FMA3_IS_AVAILABLE 0x14138d970ull
-#define USER_MATHERR 0x14138deb8ull     // written by __acrt_initialize_user_matherr 0x140f75290
-#define SECURITY_COOKIE 0x141301140ull
+#define USE_FMA3_LIB 0x1413a80acull  // build/syms.tsv: __use_fma3_lib, __fma3_is_available
+#define FMA3_IS_AVAILABLE 0x1413a80b0ull
+#define USER_MATHERR 0x1413a85f8ull     // written by __acrt_initialize_user_matherr 0x140f75290
+#define SECURITY_COOKIE 0x14131a140ull
 
 static sigjmp_buf JB;
 

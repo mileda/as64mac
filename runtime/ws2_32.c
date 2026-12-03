@@ -319,6 +319,8 @@ HOST(ws2_32, WSAEventSelect) {
 
 // ---- names and addresses ----
 HOST(ws2_32, htons) { ret_i32(c, (uint16_t)__builtin_bswap16((uint16_t)ARG(0))); }
+HOST(ws2_32, htonl) { ret_i32(c, __builtin_bswap32((uint32_t)ARG(0))); }
+HOST(ws2_32, ntohl) { ret_i32(c, __builtin_bswap32((uint32_t)ARG(0))); }
 HOST(ws2_32, ntohs) { ret_i32(c, (uint16_t)__builtin_bswap16((uint16_t)ARG(0))); }
 HOST(ws2_32, inet_pton) {  // (family, text, out): 1, 0 (not an address), -1 (bad family, WSAEAFNOSUPPORT)
     int af = af_host((uint32_t)ARG(0));

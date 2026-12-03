@@ -97,6 +97,7 @@ int main(void) {
 
     // names
     CHECK("htons(0x1234)", (uint32_t)W(htons, 0x1234), 0x3412);
+    CHECK("htonl / ntohl", (uint32_t)W(htonl, 0x12345678) == 0x78563412 && (uint32_t)W(ntohl, 0x78563412) == 0x12345678, 1);
     uint32_t ip = 0;
     CHECK("inet_pton(\"10.1.2.3\")", W(inet_pton, 2, P64("10.1.2.3"), P64(&ip)) == 1 && ip == 0x0302010a, 1);
     CHECK("inet_pton(\"nope\") -> 0", (uint32_t)W(inet_pton, 2, P64("nope"), P64(&ip)), 0);

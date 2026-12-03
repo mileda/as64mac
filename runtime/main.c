@@ -23,7 +23,7 @@
 
 enum { DLL_PROCESS_DETACH = 0, DLL_PROCESS_ATTACH = 1 };
 #define EXE_BASE 0x140000000ull
-#define EXE_ENTRY 0x140f61630ull  // CpuGate; as64.exe AS64 1.2.8
+#define EXE_ENTRY 0x140f6cc10ull  // CpuGate; as64.exe AS64 1.2.10
 #define EXIT_RET 0x0badf00d0badf00dull
 
 void crt_init(int argc, char **argv, const char *exe_path);  // kernel32.c: command line, module path
@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
     rt_init();
     uint64_t entry = rt_map_pe(path, EXE_BASE);
     if (entry != EXE_ENTRY) {  // the recompiled code is for one specific build of the game
-        fprintf(stderr, "%s: entry point %#llx, expected %#llx (not AS64 1.2.8?)\n", path, (unsigned long long)entry,
+        fprintf(stderr, "%s: entry point %#llx, expected %#llx (not AS64 1.2.10?)\n", path, (unsigned long long)entry,
                 (unsigned long long)EXE_ENTRY);
         return 2;
     }

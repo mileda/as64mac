@@ -742,6 +742,27 @@ __attribute__((constructor)) static void hw_install(void) {
 // ---- Rtl helpers ---------------------------------------------------------------------------------------------------
 HOST(kernel32, RtlCaptureContext) { capture(c, ARG(0), rd64(sp), sp + 8); }
 
+// RtlCaptureStackBackTrace(frames to skip, frames to capture, PVOID *trace, ULONG *hash) -> frames written (USHORT).
+// Frame 0 is the caller's return address; the walk is seh_walk_step's on this thread's own stack (host frames passed).
+// hash: the sum of the written addresses (as Windows). Callers (AS64 1.2.10): Core::Memory::Census::OnAlloc, NewPixels.
+static int live_read(SehReader *r, uint64_t a, void *buf, uint32_t n) { (void)r; return rt_read_memory(a, buf, n); }
+HOST(kernel32, RtlCaptureStackBackTrace) {
+    uint32_t skip = (uint32_t)ARG(0), want = (uint32_t)ARG(1);
+    uint64_t out = ARG(2), hash = ARG(3), fe;
+    _Alignas(16) uint8_t ctx[CTX_SIZE];
+    capture(c, P64(ctx), rd64(sp), sp + 8);
+    SehReader r = {live_read, 0, c, 0, 0};
+    uint32_t n = 0, sum = 0;
+    for (uint32_t k = 0; n < want && n < 0xffff && out; k++) {
+        uint64_t pc = rd64(P64(ctx) + CTX_RIP), s0 = rd64(GPR(P64(ctx), 4));
+        if (!pc || pc == GUEST_RET) break;
+        if (k >= skip) wr64(out + 8 * (uint64_t)n++, pc), sum += (uint32_t)pc;
+        if (!seh_walk_step(c, P64(ctx), &r, 1, &fe) || rd64(GPR(P64(ctx), 4)) <= s0) break;
+    }
+    if (hash) wr32(hash, sum);
+    ret_i32(c, (uint16_t)n);
+}
+
 HOST(kernel32, RtlLookupFunctionEntry) {  // (pc, *image base, history)
     uint64_t base, fe = lookup(ARG(0), &base);
     if (base && ARG(1)) wr64(ARG(1), base);

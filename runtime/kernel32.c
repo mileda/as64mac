@@ -159,6 +159,22 @@ HOST(kernel32, HeapReAlloc) {  // (heap, flags, mem, bytes); HEAP_ZERO_MEMORY ze
     ret_i64(c, heap_block(q, size));
 }
 HOST(kernel32, HeapSetInformation) { ret_i32(c, 1); }
+// GetProcessHeaps(n, handles) -> the number of heaps: one, every heap handle being the host malloc.
+HOST(kernel32, GetProcessHeaps) { if ((uint32_t)ARG(0) >= 1 && ARG(1)) wr64(ARG(1), PROCESS_HEAP); ret_i32(c, 1); }
+// HeapSummary(heap, flags, HEAP_SUMMARY { DWORD cb; SIZE_T cbAllocated @8, cbCommitted @16, cbReserved @24,
+// cbMaxReserve @32 }) -> BOOL. Callers (AS64 1.2.10): FillMemoryGroup (the memory report / memRegions command).
+// shortcut: allocated = the bytes the guest's HeapAlloc blocks ask for (HEAP_LIVE); committed and reserved = malloc's
+// own figure for the whole process (Metal, SDL and the runtime included; Windows counts that heap only); max reserve
+// 0. Upgrade if the report's heap lines are compared with Windows'.
+HOST(kernel32, HeapSummary) {
+    uint64_t s = ARG(2);
+    if (!s || rd32(s) < 40) return set_last_error(c, 87), ret_i32(c, 0);
+    malloc_statistics_t st;
+    malloc_zone_statistics(NULL, &st);
+    uint64_t live = rt_heapalloc_live(), com = st.size_allocated > live ? st.size_allocated : live;
+    wr64(s + 8, live), wr64(s + 16, com), wr64(s + 24, com), wr64(s + 32, 0);
+    ret_i32(c, 1);
+}
 
 // LocalAlloc(flags, bytes) / LocalFree(mem): fixed memory only (LMEM_MOVEABLE handles aren't made); LMEM_ZEROINIT 0x40.
 // Also frees what CommandLineToArgvW (shell32.c) returns.

@@ -13,6 +13,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach-o/dyld.h>
@@ -352,7 +354,7 @@ uint64_t rt_export(uint64_t base, const char *name) {
 // Direct import calls (TODO 6 IAT binding): tools/lift.py turns `call/jmp [IAT slot]` into guest_imp(c, t_, k), k =
 // module index * IMP_PER_MOD + (slot - the module's lowest IAT slot) / 8 (both sides compute it the same way). Only
 // slots bound to a host function are filled; guest exports, traced and unimplemented imports keep guest_call.
-enum { IMP_PER_MOD = 2048, IMP_SLOTS = 4 * IMP_PER_MOD };
+enum { IMP_PER_MOD = 2048, IMP_SLOTS = 5 * IMP_PER_MOD };
 static uint64_t IMP_ADDR[IMP_SLOTS];
 static GuestFn IMP_FN[IMP_SLOTS];
 int rt_imp_bound;  // slots filled (main.c trace line, seh_test)
@@ -362,6 +364,7 @@ static int imp_module(uint64_t base) {  // the order of tools/lift.py IMP_MODULE
     case 0x150000000ull: return 1;
     case 0x150400000ull: return 2;
     case 0x150780000ull: return 3;
+    case 0x14a000000ull: return 4;  // mss64.dll (Miles)
     default: return -1;
     }
 }
@@ -369,7 +372,7 @@ static int imp_module(uint64_t base) {  // the order of tools/lift.py IMP_MODULE
 // tools/lift.py GUEST_DLLS: imports it never turns into guest_imp (ICU's DLL CRT thunks among them), so their slots are
 // not filled or counted (teftiş k9: rt_imp_bound counted them; icu/vcomp are modules, never thunks)
 static int guest_dll(const char *dll) {
-    static const char *const P[] = {"api-ms-win-crt-", "vcruntime140", "msvcp140", "ucrtbase", "icu", "vcomp140"};
+    static const char *const P[] = {"api-ms-win-crt-", "vcruntime140", "msvcp140", "ucrtbase", "icu", "vcomp140", "mss64.dll"};
     for (size_t i = 0; i < sizeof P / sizeof *P; i++)
         if (!strncasecmp(dll, P[i], strlen(P[i]))) return 1;
     return 0;
@@ -540,8 +543,43 @@ void guest_unimpl(CPU *c, uint64_t addr, const char *what) {
     exit(3);
 }
 
+// Windows Error Reporting's record of a crash (the Application log's "Application Error", event 1000), which AS64
+// 1.2.15 reads back at the next start (Diagnostics::WindowsEventsSince, through wevtapi: kernel32_proc.c). Written
+// where the process ends on an exception no handler took (seh.c) and on __fastfail: the time (FILETIME, UTC), the
+// code, and the faulting module and offset in guest terms. One line per crash in ~/Library/Logs/as64mac/events.tsv.
+const char *rt_crash_event_path(void) {
+    static char path[1024];
+    if (!path[0]) snprintf(path, sizeof path, "%s/Library/Logs/as64mac/events.tsv", getenv("HOME") ? getenv("HOME") : "/tmp");
+    return path;
+}
+void rt_crash_event(uint32_t code, uint64_t addr) {
+    char mod[64] = "unknown";
+    uint64_t base = rt_image_base(addr), off = addr;
+    if (base) {
+        off = addr - base;
+        uint64_t nt = base + rd32(base + 0x3c);
+        uint32_t ex = rd32(nt + 24 + 112);  // PE32+ data directory 0: exports, whose Name is the DLL's own
+        if (base == 0x140000000ull) snprintf(mod, sizeof mod, "as64.exe");  // the exe (kernel32.c EXE_BASE)
+        else if (ex) snprintf(mod, sizeof mod, "%.63s", (const char *)(uintptr_t)(base + rd32(base + ex + 12)));
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t ft = ((uint64_t)ts.tv_sec + 11644473600ull) * 10000000 + (uint64_t)ts.tv_nsec / 100;
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s", rt_crash_event_path());
+    *strrchr(dir, '/') = 0;
+    for (char *q = dir + 1; *q; q++)  // each missing directory on the way (mkdir -p)
+        if (*q == '/') *q = 0, mkdir(dir, 0755), *q = '/';
+    mkdir(dir, 0755);
+    FILE *f = fopen(rt_crash_event_path(), "a");
+    if (!f) return;
+    fprintf(f, "%llu\t%08x\t%s\t%#llx\n", (unsigned long long)ft, code, mod, (unsigned long long)off);
+    fclose(f);
+}
+
 void guest_fastfail(CPU *c, uint64_t addr) {  // __fastfail(code): code in rcx (winnt.h FAST_FAIL_*)
     fprintf(stderr, "__fastfail(%llu) at %#llx\n", (unsigned long long)c->rcx, (unsigned long long)addr);
+    rt_crash_event(0xc0000409u, addr);  // STATUS_STACK_BUFFER_OVERRUN, Windows' code for every fast fail
     rt_fatal(c, "fastfail");
     exit(6);
 }

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hle.h"
@@ -192,6 +193,15 @@ int main(void) {
     uint16_t st[8];
     CHECK("FileTimeToSystemTime", K(FileTimeToSystemTime, P64(&ft), P64(st)) && st[0] == 1970 && st[1] == 1 && st[2] == 5 && st[3] == 2 &&
           st[6] == 0 && st[7] == 234, 1);
+    uint64_t back = 0;
+    CHECK("SystemTimeToFileTime round trip", K(SystemTimeToFileTime, P64(st), P64(&back)) && back == ft, 1);
+    uint16_t feb30[8] = {2026, 2, 0, 30, 0, 0, 0, 0};
+    CHECK("SystemTimeToFileTime Feb 30 fails", K(SystemTimeToFileTime, P64(feb30), P64(&back)), 0);
+    {  // SetFileTime's creation time (AS64 1.2.15 running flag), read back by GetFileTime
+        uint64_t th = K(CreateFileW, W("ct.txt"), GR | GW, 0, 0, CREATE_NEW, 0x80, 0), cre = ft + 10000000ull * 3600 * 24 * 365 * 20, got = 0;
+        CHECK("SetFileTime creation", K(SetFileTime, th, P64(&cre), 0, 0) && K(GetFileTime, th, P64(&got), 0, 0) && got == cre, 1);
+        K(CloseHandle, th);
+    }
     uint64_t a = 5, b = 7;
     CHECK("CompareFileTime", (uint32_t)K(CompareFileTime, P64(&a), P64(&b)) == 0xffffffffu && K(CompareFileTime, P64(&b), P64(&a)) == 1, 1);
     // DOS 2000-01-01 12:30:10 -> 946729810 s
@@ -253,6 +263,60 @@ int main(void) {
             if (got[4] != T[i].wh || got[5] != T[i].wmi || got[3] != T[i].wd) all = 0, printf("     case %u: %u-%u %u:%02u\n", i, got[1], got[3], got[4], got[5]);
         }
         CHECK("SystemTimeToTzSpecificLocalTime: CET and Sydney rules, both changeovers to the minute", all, 1);
+    }
+
+    {  // wevtapi (AS64 1.2.15's previous-run notice) under a HOME of its own: a runtime crash event, three macOS
+       // crash reports (one before the query's time, one 5 s after the runtime event = the same crash, one 60 s on)
+        char home[1100], rep[1200], line[512];
+        snprintf(home, sizeof home, "%s/home", dir);
+        snprintf(rep, sizeof rep, "%s/Library/Logs/DiagnosticReports", home);
+        char cmd[1300];
+        snprintf(cmd, sizeof cmd, "mkdir -p '%s'", rep);
+        system(cmd);
+        setenv("HOME", home, 1);
+        time_t now = time(NULL) - 120;  // the "run" began 2 minutes ago
+        struct tm b;
+        gmtime_r(&now, &b);
+        rt_crash_event(0xc0000005u, 0x1234);  // no image there: module "unknown", offset the address
+        const int ips_at[3] = {-600, 5, 60};   // seconds from now (+120)
+        for (int i = 0; i < 3; i++) {
+            time_t t = time(NULL) + ips_at[i];
+            struct tm l;
+            localtime_r(&t, &l);
+            char ts[64], f[1300];
+            strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S.00 %z", &l);
+            snprintf(f, sizeof f, "%s/as64mac.new-test-%d.ips", rep, i);
+            FILE *o = fopen(f, "w");
+            fprintf(o, "{\"app_name\":\"as64mac.new\",\"timestamp\":\"%s\",\"name\":\"as64mac.new\"}\n{}\n", ts);
+            fclose(o);
+        }
+        snprintf(line, sizeof line, "*[System[Provider[@Name='Application Error' or @Name='Application Hang'] and "
+                 "TimeCreated[@SystemTime>='%04d-%02d-%02dT%02d:%02d:%02d.000Z']]]", b.tm_year + 1900, b.tm_mon + 1,
+                 b.tm_mday, b.tm_hour, b.tm_min, b.tm_sec);
+        uint64_t q = call_guest(&C, rt_thunk("wevtapi.dll", "EvtQuery"), 4, (uint64_t[]){0, W("Application"), W(line), 0x201});
+        uint64_t ev[16] = {0};
+        uint32_t got = 0;
+        int ok = q && call_guest(&C, rt_thunk("wevtapi.dll", "EvtNext"), 6, (uint64_t[]){q, 16, P64(ev), 0, 0, P64(&got)});
+        char xml[2][1200] = {{0}};
+        uint16_t buf[2048];
+        for (uint32_t i = 0; ok && i < got && i < 2; i++) {
+            uint32_t used = 0, props = 0;
+            uint64_t small = call_guest(&C, rt_thunk("wevtapi.dll", "EvtRender"), 7, (uint64_t[]){0, ev[i], 1, 8, P64(buf), P64(&used), P64(&props)});
+            ok &= !small && err() == 122 && used > 8;
+            ok &= (int)call_guest(&C, rt_thunk("wevtapi.dll", "EvtRender"), 7, (uint64_t[]){0, ev[i], 1, sizeof buf, P64(buf), P64(&used), P64(&props)});
+            snprintf(xml[i], sizeof xml[i], "%s", U(P64(buf)));
+            call_guest(&C, rt_thunk("wevtapi.dll", "EvtClose"), 1, (uint64_t[]){ev[i]});
+        }
+        uint32_t more = 1;
+        int end = !call_guest(&C, rt_thunk("wevtapi.dll", "EvtNext"), 6, (uint64_t[]){q, 16, P64(ev), 0, 0, P64(&more)}) && !more && err() == 259;
+        call_guest(&C, rt_thunk("wevtapi.dll", "EvtClose"), 1, (uint64_t[]){q});
+        printf("     %s\n     %s\n", xml[0], xml[1]);
+        CHECK("EvtQuery/EvtNext: the runtime event and the later crash report, the old and the duplicate one left out", ok && got == 2 && end, 1);
+        CHECK("  runtime event: Application Error, as64.exe, module unknown, c0000005, offset 0x1234",
+              strstr(xml[0], "<Provider Name='Application Error'/>") && strstr(xml[0], "<Data>as64.exe</Data>") &&
+              strstr(xml[0], "<Data>unknown</Data>") && strstr(xml[0], "<Data>c0000005</Data>") &&
+              strstr(xml[0], "<Data>0x0000000000001234</Data>") && strstr(xml[0], "SystemTime='") != NULL, 1);
+        CHECK("  crash report: one Data (the game says \"a crash at\")", strstr(xml[1], "<Data>as64.exe</Data></EventData>") != NULL, 1);
     }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;

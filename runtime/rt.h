@@ -22,6 +22,8 @@ uint64_t rt_map_pe(const char *path, uint64_t base);
 
 // Base of the mapped image (rt_map_pe) containing guest address a, or 0.
 uint64_t rt_image_base(uint64_t a);
+void rt_crash_event(uint32_t code, uint64_t addr);  // the "Application Error" record (rt.c)
+const char *rt_crash_event_path(void);
 
 // Recompiled function starting at `addr`, or NULL. O(1): a two-level table over [LOOKUP_LO, LOOKUP_HI) indexed by
 // addr >> 12, second-level pages built from FN_TABLE on first use.

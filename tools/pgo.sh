@@ -12,7 +12,7 @@
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-MODS="as64 icuuc77 icuin77 vcomp140"
+. tools/mods.sh
 case "$1" in
 gen)
     rm -rf build/pgo/raw && mkdir -p build/pgo/raw

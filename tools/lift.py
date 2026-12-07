@@ -17,7 +17,7 @@ import capstone
 from capstone import x86
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pe import build_dir, load  # noqa: E402
+from pe import ALIASES, MILES, build_dir, load  # noqa: E402
 
 GPR = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
 # capstone register name -> (64-bit local, size in bytes, bit shift)
@@ -45,8 +45,8 @@ CC = {
 GOTO_RE = re.compile(r"goto L_([0-9a-f]+);")
 # Imports that resolve to lifted code (other modules, CRT bound to as64.exe by build/crt_alias.c): guest_call already
 # finds them in one lookup, so they are not routed through guest_imp.
-GUEST_DLLS = ("icu", "vcomp140", "api-ms-win-crt-", "vcruntime140", "msvcp140", "ucrtbase")
-IMP_MODULES = ("as64", "icuuc77", "icuin77", "vcomp140")  # runtime/rt.c imp_module order (direct import calls)
+GUEST_DLLS = ("icu", "vcomp140", "mss64.dll", "api-ms-win-crt-", "vcruntime140", "msvcp140", "ucrtbase")  # mss64: recompiled Miles
+IMP_MODULES = ("as64", "icuuc77", "icuin77", "vcomp140", "mss64")  # runtime/rt.c imp_module order (direct import calls)
 SAVED = ("rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15")  # Win64 callee-saved GPRs
 _R = "|".join(GPR)
 # Assignments to a register local in lifted C: `r = `, `r += ` (any compound), `r++`/`r--`, or `&r` passed to a helper.
@@ -69,6 +69,9 @@ def xmm_writes(code):
     return {g for m in XWRITE_RE.finditer(code) for g in m.groups() if g}
 
 
+# x86 prefetch -> __builtin_prefetch(addr, write, locality): AS64 1.2.11+ prefetches in its sensor/actor/interface loops
+PREFETCH = {"prefetcht0": (0, 3), "prefetcht1": (0, 2), "prefetcht2": (0, 1), "prefetchnta": (0, 0), "prefetchw": (1, 3)}
+
 class Unsupported(Exception):
     pass
 
@@ -84,6 +87,11 @@ class Program:
         # exits land through seh landings, which reload all). "check" = live's stores, then compares what live trusts
         # (sync_fail logs a mismatch) and reloads everything anyway. XMM is always reloaded in full (open: xmm6-15).
         self.sync_mode = os.environ.get("AS64MAC_SYNC", "live")  # live: the play build since 2026-11-25 (match5/6)
+        # Miles (mss64.dll and its providers) has hand-written assembly that breaks the ABI live trusts: MSSMIXER's
+        # mix routines return the source/destination pointers in rsi/rdi (0x14a0681bc calls them through a table), so
+        # its modules always reload every register after a call.
+        if module in ("mss64",) + MILES and "AS64MAC_SYNC" not in os.environ:
+            self.sync_mode = "full"
         if self.sync_mode not in ("full", "live", "check"):
             raise ValueError(f"AS64MAC_SYNC={self.sync_mode}: full, live or check")
         # Inline caches (docs/TODO.md "inline cache"): AS64MAC_ICPROF_BUILD=1 lifts every indirect call through
@@ -104,7 +112,7 @@ class Program:
         self.insns = d["insns"]
         self.jump_tables = d["jump_tables"]
         self.all_starts = set(d["calls"])
-        self.t_lo, self.t_hi = self.img.section(".text")
+        self.t_lo, self.t_hi = self.img.code_span()  # pe.py: .text, or the Miles DLLs' code sections
         # Direct import calls (runtime/rt.c guest_imp): IAT slot VA -> index k = module index * 2048 + (slot - lowest
         # slot) / 8, the same numbering rt_bind_imports uses. Off in a profile build (every call is counted).
         imps = self.img.imports
@@ -379,7 +387,7 @@ class FnLifter:
 
     # ---- instructions ---------------------------------------------------------------------
     def lift_insn(self, i):
-        m = i.mnemonic
+        m = ALIASES.get(i.mnemonic, i.mnemonic)
         ops = i.operands
         prefix = ""
         if m.startswith(("rep ", "repe ", "repne ")):
@@ -393,6 +401,14 @@ class FnLifter:
 
         if m == "pause":  # a spin-wait hint: ARM's yield; the clobber keeps the loop's loads in the loop
             self.emit('__asm__ volatile("yield" ::: "memory");')
+            return
+        if m in PREFETCH and ops and ops[0].type == x86.X86_OP_MEM:  # ARM's PRFM: a hint, never faults
+            try:
+                a = self.addr(ops[0].mem)
+            except Unsupported:
+                return
+            rw, loc = PREFETCH[m]
+            self.emit(f"__builtin_prefetch((const void *)(uintptr_t)({a}), {rw}, {loc});")
             return
         if m in ("nop", "prefetcht0", "prefetcht1", "prefetcht2", "prefetchnta", "prefetchw", "rdsspq",
                  "endbr64"):
@@ -681,6 +697,8 @@ class FnLifter:
             self.emit(f"guest_unimpl(c, {i.address:#x}ull, \"{m}\"); return;")
         elif m.startswith("f") or m == "wait":
             self.lift_x87(i, m, ops)
+        elif m == "emms" or any(o.type == x86.X86_OP_REG and self.reg_name(o.reg).startswith("mm") for o in ops):
+            self.lift_mmx(i, m, ops)
         else:
             self.lift_sse(i, m, ops)
 
@@ -799,9 +817,99 @@ class FnLifter:
         else:
             self.call_indirect(self.rd(op, 8), 0, tail=True, imp=self.iat_slot(op))
 
-    # ---- x87 (only fmod's fprem and setjmp/longjmp's control word in as64.exe) ------------
+    # ---- x87: fmod's fprem and setjmp/longjmp's control word in as64.exe; the Miles MP3 decoder's hand-written
+    # synthesis/IMDCT (mss64mp3.asi). The stack is doubles: Windows x64 runs the x87 at 53-bit precision (control word
+    # 0x27F, runtime/proc.h START_FPU_CW), so each operation rounds as a double operation does.
+    # shortcut: no 15-bit exponent range (an intermediate beyond double's range is inf/denormal here, finite on x87) and
+    # no precision/rounding control changes (fldcw is stored, not applied); upgrade if a lifted function sets the
+    # control word before arithmetic or works near double's range (the MP3 decoder does neither)
+    X87_ARITH = {0: "{a} + {b}", 1: "{a} * {b}", 4: "{a} - {b}", 5: "{b} - {a}", 6: "{a} / {b}", 7: "{b} / {a}"}
+
+    def x87_opcode(self, i):
+        """(opcode byte D8-DF, modrm) of an x87 instruction, past its prefixes."""
+        b = bytes(i.bytes)
+        k = next(n for n, x in enumerate(b) if 0xD8 <= x <= 0xDF)
+        return b[k], b[k + 1]
+
+    def x87_arith(self, i):
+        """D8/DC/DE arithmetic by encoding (Intel SDM): D8 st0 op= m32/st(k); DC st0 op= m64, or st(k) op= st0 with
+        fsub/fsubr and fdiv/fdivr swapped in the register form; DE that, then pop. True if handled."""
+        op, rm = self.x87_opcode(i)
+        reg, k = (rm >> 3) & 7, rm & 7
+        if op not in (0xD8, 0xDC, 0xDE) or reg not in self.X87_ARITH or (op == 0xDE and rm < 0xC0):
+            return False
+        if rm < 0xC0:  # st0 op= memory
+            mem = f"(double)rdf32({self.addr(i.operands[0].mem)})" if op == 0xD8 else f"rdf64({self.addr(i.operands[0].mem)})"
+            self.emit(f"ST(0) = {self.X87_ARITH[reg].format(a='ST(0)', b=mem)};")
+        elif op == 0xD8:
+            self.emit(f"ST(0) = {self.X87_ARITH[reg].format(a='ST(0)', b=f'ST({k})')};")
+        else:  # DC/DE register form: destination st(k); /4 is fsubr (st0 - stk), /5 fsub, /6 fdivr, /7 fdiv
+            r = {0: 0, 1: 1, 4: 5, 5: 4, 6: 7, 7: 6}[reg]
+            self.emit(f"ST({k}) = {self.X87_ARITH[r].format(a=f'ST({k})', b='ST(0)')};" + (" st_pop(c);" if op == 0xDE else ""))
+        return True
+
+    # ---- MMX: the Miles MP3 decoder's float -> 16-bit PCM output (cvtps2pi, packssdw, movd, emms).
+    # shortcut: mm0-7 are their own registers (c->mm), not aliased to the x87 stack's mantissas, and MMX instructions
+    # don't touch the x87 tag/TOP; upgrade if lifted code mixes x87 values and MMX in one register (the decoder empties
+    # with emms between them)
+    def lift_mmx(self, i, m, ops):
+        def mm(o):
+            return f"c->mm[{self.reg_name(o.reg)[2:]}]"
+        if m == "emms":
+            return
+        if m == "cvtps2pi" and ops[1].type == x86.X86_OP_REG:  # two low floats -> int32 by MXCSR rounding
+            x = self.xmm(ops[1])
+            self.emit(f"{mm(ops[0])} = (uint64_t)cvt_f32_i32({x}.f32[0], c->mxcsr) | (uint64_t)cvt_f32_i32({x}.f32[1], c->mxcsr) << 32;")
+        elif m == "packssdw" and all(o.type == x86.X86_OP_REG for o in ops):  # dst, src: 2 + 2 int32 -> 4 saturated int16
+            d, src = mm(ops[0]), mm(ops[1])
+            self.emit(f"{{ uint64_t a_ = {d}, b_ = {src}; {d} = (uint64_t)(uint16_t)sat16((int32_t)a_) | (uint64_t)(uint16_t)sat16((int32_t)(a_ >> 32)) << 16"
+                      f" | (uint64_t)(uint16_t)sat16((int32_t)b_) << 32 | (uint64_t)(uint16_t)sat16((int32_t)(b_ >> 32)) << 48; }}")
+        elif m == "movd" and ops[1].type == x86.X86_OP_REG and self.reg_name(ops[1].reg).startswith("mm"):  # r/m32 <- mm
+            self.wr(ops[0], f"(uint32_t){mm(ops[1])}", 4)
+        elif m == "movd":  # mm <- r/m32, zero-extended
+            self.emit(f"{mm(ops[0])} = (uint32_t){self.rd(ops[1], 4)};")
+        elif m == "movq" and ops[0].type == x86.X86_OP_REG and self.reg_name(ops[0].reg).startswith("mm"):  # mm <- mm/m64
+            self.emit(f"{mm(ops[0])} = {mm(ops[1]) if ops[1].type == x86.X86_OP_REG else self.rd(ops[1], 8)};")
+        elif m == "movq" and ops[0].type == x86.X86_OP_MEM:  # m64 <- mm
+            self.wr(ops[0], mm(ops[1]), 8)
+        elif m in ("psrad", "psraw") and ops[1].type == x86.X86_OP_IMM:  # arithmetic shift of each dword / word (count >
+            # the lane width fills with the sign: clamp to width - 1)
+            w = 32 if m == "psrad" else 16
+            n, d = min(ops[1].imm & 0xFF, w - 1), mm(ops[0])
+            t = f"int{w}_t"
+            self.emit(f"{{ uint64_t a_ = {d}, r_ = 0; for (int k_ = 0; k_ < {64 // w}; k_++) r_ |= (uint64_t)(uint{w}_t)"
+                      f"(({t})(a_ >> {w} * k_) >> {n}) << {w} * k_; {d} = r_; }}")
+        elif m == "packsswb" and all(o.type == x86.X86_OP_REG for o in ops):  # 4 + 4 int16 -> 8 saturated int8
+            d, src = mm(ops[0]), mm(ops[1])
+            self.emit(f"{{ uint64_t a_ = {d}, b_ = {src}, r_ = 0; for (int k_ = 0; k_ < 4; k_++) r_ |= (uint64_t)(uint8_t)sat8((int16_t)(a_ >> 16 * k_)) << 8 * k_"
+                      f" | (uint64_t)(uint8_t)sat8((int16_t)(b_ >> 16 * k_)) << (32 + 8 * k_); {d} = r_; }}")
+        elif m == "pxor" and all(o.type == x86.X86_OP_REG for o in ops):
+            self.emit(f"{mm(ops[0])} ^= {mm(ops[1])};")
+        else:
+            raise Unsupported(f"{m} {i.op_str}")
+
     def lift_x87(self, i, m, ops):
-        if m in ("fld",) and ops[0].type == x86.X86_OP_MEM and ops[0].size == 8:
+        if m not in ("fprem", "fprem1", "fnstsw", "fnclex", "fclex", "fnstcw", "fldcw", "wait", "fwait") and self.x87_arith(i):
+            return
+        op, rm = self.x87_opcode(i) if m not in ("wait", "fwait") else (0, 0)
+        mem = ops[0].type == x86.X86_OP_MEM if ops else False
+        if op in (0xD9, 0xDD) and mem and (rm >> 3) & 7 in (0, 2, 3):  # fld / fst / fstp m32 (D9) or m64 (DD)
+            a, r = self.addr(ops[0].mem), (rm >> 3) & 7
+            f32 = op == 0xD9
+            if r == 0:
+                self.emit(f"st_push(c, {'(double)rdf32' if f32 else 'rdf64'}({a}));")
+            else:
+                self.emit(f"{'wrf32' if f32 else 'wrf64'}({a}, {'(float)' if f32 else ''}ST(0));" + (" st_pop(c);" if r == 3 else ""))
+        elif op == 0xD9 and 0xC0 <= rm <= 0xC7:  # fld st(k): push a copy
+            self.emit(f"st_push(c, ST({rm & 7}));")
+        elif op == 0xD9 and 0xC8 <= rm <= 0xCF:  # fxch st(k)
+            self.emit(f"{{ double t_ = ST(0); ST(0) = ST({rm & 7}); ST({rm & 7}) = t_; }}")
+        elif op == 0xD9 and rm in (0xE0, 0xE1, 0xE8, 0xEE):  # fchs, fabs, fld1, fldz
+            self.emit({0xE0: "ST(0) = -ST(0);", 0xE1: "ST(0) = __builtin_fabs(ST(0));", 0xE8: "st_push(c, 1.0);",
+                       0xEE: "st_push(c, 0.0);"}[rm])
+        elif op == 0xDD and 0xD0 <= rm <= 0xDF:  # fst / fstp st(k)
+            self.emit(f"ST({rm & 7}) = ST(0);" + (" st_pop(c);" if rm >= 0xD8 else ""))
+        elif m in ("fld",) and ops[0].type == x86.X86_OP_MEM and ops[0].size == 8:
             self.emit(f"st_push(c, rdf64({self.addr(ops[0].mem)}));")
         elif m == "fstp" and ops[0].type == x86.X86_OP_MEM and ops[0].size == 8:
             self.emit(f"wrf64({self.addr(ops[0].mem)}, ST(0)); st_pop(c);")
@@ -871,6 +979,7 @@ class FnLifter:
         d = X(ops[0]) if ops and isx(ops[0]) else None
         cmp_pred = {"eq": "a_ == b_", "lt": "a_ < b_", "le": "a_ <= b_", "unord": "(a_ != a_ || b_ != b_)",
                     "neq": "!(a_ == b_)", "nlt": "!(a_ < b_)", "nle": "!(a_ <= b_)", "ord": "!(a_ != a_ || b_ != b_)",
+                    "ge": "a_ >= b_", "gt": "a_ > b_",  # VEX GE_OS / GT_OS (1.2.13 Slerp): false on NaN, signalling not modelled
                     "gt_oq": "a_ > b_"}
         mc = re.fullmatch(r"cmp(\w+?)(ps|pd|ss|sd)", m)
         if mc and mc.group(1) in cmp_pred:
@@ -894,6 +1003,9 @@ class FnLifter:
             "pabsd": (4, "u32", "b_.i32[k_] < 0 ? -b_.u32[k_] : b_.u32[k_]"),
             "pmulhw": (8, "u16", "(uint16_t)(((int32_t)a_.i16[k_] * b_.i16[k_]) >> 16)"),
             "pmulld": (4, "u32", "a_.u32[k_] * b_.u32[k_]"),
+            "pmullw": (8, "u16", "(uint16_t)((uint32_t)a_.u16[k_] * b_.u16[k_])"),  # low 16 bits: same signed or not (Miles)
+            # EVEX-only (vpmullq xmm, AVX512DQ+VL): Miles' pool allocator uses it with no CPU check
+            "pmullq": (2, "u64", "a_.u64[k_] * b_.u64[k_]"),
             "pmuludq": (2, "u64", "(uint64_t)a_.u32[2*k_] * b_.u32[2*k_]"),
             "pmaddwd": (4, "u32", "(uint32_t)((int32_t)a_.i16[2*k_] * b_.i16[2*k_]) + (uint32_t)((int32_t)a_.i16[2*k_+1] * b_.i16[2*k_+1])"),
             "packssdw": (8, "i16", "sat16(k_ < 4 ? a_.i32[k_] : b_.i32[k_ - 4])"),
@@ -1107,6 +1219,11 @@ class FnLifter:
         elif m in ("pmovmskb", "movmskps", "movmskpd"):
             n, f, sh = {"pmovmskb": (16, "b", 7), "movmskps": (4, "u32", 31), "movmskpd": (2, "u64", 63)}[m]
             self.wr(ops[0], f"({{ uint32_t r_ = 0; for (int k_ = 0; k_ < {n}; k_++) r_ |= (uint32_t)(({X(ops[1])}.{f}[k_] >> {sh}) & 1) << k_; r_; }})", 4)
+        elif m == "dpps":  # SSE4.1 (1.2.13 eMeshSwitch::ApplyBlend): products by imm[7:4], sum (0+1)+(2+3), to imm[3:0]
+            imm = ops[2].imm
+            prod = " ".join(f"float p{k}_ = {'a_.f32[%d] * b_.f32[%d]' % (k, k) if imm >> (4 + k) & 1 else '0.0f'};" for k in range(4))
+            self.emit(f"{{ Xmm a_ = {d}, b_ = {s128(ops[1])}; {prod} float s_ = (p0_ + p1_) + (p2_ + p3_);"
+                      f" for (int k_ = 0; k_ < 4; k_++) {d}.f32[k_] = ({imm} >> k_) & 1 ? s_ : 0.0f; }}")
         elif m in ("roundss", "roundsd", "roundps", "roundpd"):
             imm = ops[2].imm
             f, n = {"ss": ("f32", 1), "sd": ("f64", 1), "ps": ("f32", 4), "pd": ("f64", 2)}[m[5:]]
@@ -1134,6 +1251,8 @@ class FnLifter:
 
     def lift_vex(self, i, m, ops):
         base = m[1:]
+        if "{" in i.op_str:  # EVEX masking/broadcast/rounding: not modelled (a plain EVEX.128 op runs as VEX.128)
+            raise Unsupported(f"{m} {i.op_str}")
         ymm = any(self.is_ymm(o) for o in ops if o.type == x86.X86_OP_REG)
         fma = re.fullmatch(r"f(n?)m(add|sub)(132|213|231)(ss|sd|ps|pd)", base)
         if fma:
@@ -1329,14 +1448,16 @@ class FnLifter:
                     "pminsb", "pmaxsb", "pminub", "pmaxub", "pminsw", "pmaxsw", "pminuw", "pmaxuw", "pminsd", "pmaxud",
                     "pcmpgtb", "pcmpgtw", "pcmpgtq", "paddb", "paddw", "psubw", "minpd", "maxpd", "shufpd", "phaddw",
                     "phaddd", "packsswb", "packuswb", "packssdw", "pshufhw", "pshuflw", "cmpgt_oqpd", "cmpeqpd",
-                    "andpd", "orpd", "xorpd", "andnpd", "addpd", "subpd", "mulpd"}
+                    "andpd", "orpd", "xorpd", "andnpd", "addpd", "subpd", "mulpd",
+                    # 1.2.13 animation sampling (SamplePoseLanes, Slerp)
+                    "unpckhps", "divps", "sqrtps", "roundps", "cmpgeps", "cmpgtps"}
         if base not in lanewise:
             raise Unsupported(f"{m} ymm")
         imm_ops = [o for o in ops[1:] if o.type == x86.X86_OP_IMM]
         reg_ops = [o for o in ops[1:] if o.type != x86.X86_OP_IMM]
         # pshufd keeps its source operand; a shift by imm runs as legacy "psrld t, imm" on the copy (a second register
         # operand would make it the shift-by-xmm form)
-        unary = base in ("pshufd", "pshufhw", "pshuflw")
+        unary = base in ("pshufd", "pshufhw", "pshuflw", "sqrtps", "roundps")
         srcs = [lo_hi_src(o) if o.type != x86.X86_OP_REG or self.is_ymm(o) else (X(o), X(o)) for o in reg_ops]
         if base in ("psrld", "pslld", "psrlq", "psllq", "psrad") and reg_ops[-1].type == x86.X86_OP_MEM:
             srcs[-1] = (srcs[-1][0],) * 2  # the m128 count applies to both lanes (not [a+16] for the upper one)
@@ -1425,7 +1546,7 @@ class FnLifter:
                 self.emit(f'guest_unimpl(c, {a:#x}ull, "{txt}"); return;')
                 unsupported.append(f"{i.mnemonic}")
                 bad = True
-            m = i.mnemonic
+            m = ALIASES.get(i.mnemonic, i.mnemonic)
             ends = bad or m in ("jmp", "ret", "int3", "ud2", "hlt") or (m == "int" and i.op_str == "0x29") \
                 or m.startswith("notrack jmp")
             if self.p.is_noreturn_call(a) and not ends:

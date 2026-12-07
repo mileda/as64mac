@@ -25,23 +25,23 @@
 #include "rt.h"
 
 #define EXE_BASE 0x140000000ull
-// as64.exe AS64 1.2.10 (build/syms.tsv)
-#define SET_THREAD_NAME 0x14020b290ull  // eTaskThread::SetThreadName(id, name): RaiseException in __try/__except
-#define SET_THREAD_NAME_EXCEPT 0x14020b2e9ull
-#define RAWRUNPROTECTED 0x140f26dc0ull  // luaD_rawrunprotected(L, f, ud): setjmp, f(L, ud); L->errorJmp at +0x70
-#define LUAD_THROW 0x140f26d30ull       // luaD_throw(L, status): longjmp to L->errorJmp
-#define LOAD_MSG_SET 0x140d9f350ull     // xercesc XMLPlatformUtils::loadAMsgSet: fgMemoryManager->allocate(0x18) in a
+// as64.exe AS64 1.2.15 (build/syms.tsv)
+#define SET_THREAD_NAME 0x14021a9c0ull  // eTaskThread::SetThreadName(id, name): RaiseException in __try/__except
+#define SET_THREAD_NAME_EXCEPT 0x14021aa19ull
+#define RAWRUNPROTECTED 0x140f4e990ull  // luaD_rawrunprotected(L, f, ud): setjmp, f(L, ud); L->errorJmp at +0x70
+#define LUAD_THROW 0x140f4e900ull       // luaD_throw(L, status): longjmp to L->errorJmp
+#define LOAD_MSG_SET 0x140dc6f10ull     // xercesc XMLPlatformUtils::loadAMsgSet: fgMemoryManager->allocate(0x18) in a
                                         // try: catch (OutOfMemoryException &) { throw; } catch (...) { return 0; }
-#define FG_MEMORY_MANAGER 0x141706918ull
-#define FG_USER_PANIC_HANDLER 0x1417068f0ull  // the catch (...) calls its panic(this, reason)
-#define CXX_THROW 0x140f87d80ull        // _CxxThrowException(object, ThrowInfo)
-#define TI_BAD_ALLOC 0x141314398ull     // _TI2?AVbad_alloc@std@@
-#define TI_OUT_OF_MEMORY 0x141314cb0ull // _TI2?AVOutOfMemoryException@xercesc_3_3@@
-#define VCRT_INITIALIZE 0x140f89020ull  // __vcrt_initialize: the per-thread data FH4 keeps the exception in
-#define CAN_SEND 0x140393e80ull        // eFilterRule_NotOftenThan::CanSend(this): [this+0x10] != 0 -> QueryPerformanceCounter,
+#define FG_MEMORY_MANAGER 0x14173bae0ull
+#define FG_USER_PANIC_HANDLER 0x14173baf0ull  // the catch (...) calls its panic(this, reason)
+#define CXX_THROW 0x140fb1e20ull        // _CxxThrowException(object, ThrowInfo)
+#define TI_BAD_ALLOC 0x1413457f8ull     // _TI2?AVbad_alloc@std@@
+#define TI_OUT_OF_MEMORY 0x1413460e8ull // _TI2?AVOutOfMemoryException@xercesc_3_3@@
+#define VCRT_INITIALIZE 0x140fb30c0ull  // __vcrt_initialize: the per-thread data FH4 keeps the exception in
+#define CAN_SEND 0x1403bd870ull        // eFilterRule_NotOftenThan::CanSend(this): [this+0x10] != 0 -> QueryPerformanceCounter,
                                         // then idiv by the performance frequency
-#define PERF_FREQ 0x14131af18ull
-#define TRY_UNPACK 0x140b56bd0ull       // Steam::eSteamCloudArchive::TryUnpackInto (__try/__except): sub rsp,28 / call / jmp / xor al,al /
+#define PERF_FREQ 0x14134bf18ull
+#define TRY_UNPACK 0x140b7d230ull       // Steam::eSteamCloudArchive::TryUnpackInto (__try/__except): sub rsp,28 / call / jmp / xor al,al /
                                         // add rsp,28 / ret
 
 void crt_init(int argc, char **argv, const char *exe_path);
@@ -104,7 +104,7 @@ static int panics;
 HOST(seh_test, panic) { panics++; }
 HOST(seh_test, galloc) { ret_i64(c, P64(malloc(ARG(1)))); }  // Core::Memory::s_allocator slot 4: (this, size, 0)
 HOST(seh_test, gfree) { free((void *)(uintptr_t)ARG(1)); }   // slot 6: (this, pointer)
-#define CORE_ALLOCATOR 0x1420b2a90ull  // Core::Memory::s_allocator (the game's std::allocator goes through it)
+#define CORE_ALLOCATOR 0x1420e7d48ull  // Core::Memory::s_allocator (the game's std::allocator goes through it)
 HOST(seh_test, uef) {  // the top-level filter: (EXCEPTION_POINTERS *)
     uint64_t rec = rd64(ARG(0));
     printf("     top-level filter: code %#x, %u arguments, at %#llx (%#llx %#llx)\n", rd32(rec), rd32(rec + 0x18),
@@ -112,6 +112,7 @@ HOST(seh_test, uef) {  // the top-level filter: (EXCEPTION_POINTERS *)
     fflush(stdout);
     if (rd32(rec) == 0xc0000029u) _exit(rd32(rec + 4) == 1 && !rd64(rec + 8) ? 13 : 14);  // RtlRaiseStatus: none chained
     if (rd32(rec) == 0xc0000026u) _exit(rd32(rec + 4) == 1 && rd64(rec + 8) && rd32(rd64(rec + 8)) == 0xe0000006u ? 11 : 12);
+    if (rd32(rec) == 0xc00000fdu) _exit(rd64(rec + 0x28) < rd64(C.gs_base + 0x10) + 0x8000 ? 15 : 16);  // address in the old guard
     _exit(rd32(rec) == 0xe06d7363u ? 9 : rd32(rec) == 0xc0000094u ? 10 : 8);
 }
 
@@ -285,6 +286,11 @@ int main(int argc, char **argv) {
     const char *dir = getenv("AS64_DIR");
     char path[4096];
     snprintf(path, sizeof path, "%s/as64.exe", dir && *dir ? dir : "game");
+    // the children below end in unhandled exceptions, which rt_crash_event records under $HOME/Library/Logs: a HOME
+    // of its own, so the user's events.tsv (AS64's previous-run notice) never gets these test crashes
+    static char home[] = "/tmp/seh_test_home.XXXXXX";
+    if (!mkdtemp(home)) { perror("mkdtemp"); return 2; }
+    setenv("HOME", home, 1);
     rt_init();
     rt_map_pe(path, EXE_BASE);
     rt_process_init(EXE_BASE);
@@ -311,7 +317,7 @@ int main(int argc, char **argv) {
         wr64(P64(ctx) + 0x98, s);
         h = K("RtlVirtualUnwind", N(1, base, TRY_UNPACK + 9, fe, P64(ctx), P64(&data), P64(&frame), 0));
         CHECK("RtlVirtualUnwind after the call: its __C_specific_handler, rip, rsp, frame",
-              h == 0x140f87a30ull && data && rd64(P64(ctx) + 0xf8) == stack[5] && rd64(P64(ctx) + 0x98) == s + 0x30 && frame == s, 1);
+              h == 0x140fb1ad0ull && data && rd64(P64(ctx) + 0xf8) == stack[5] && rd64(P64(ctx) + 0x98) == s + 0x30 && frame == s, 1);
         wr64(P64(ctx) + 0x98, s), h = 1;
         h = K("RtlVirtualUnwind", N(1, base, TRY_UNPACK + 0xd, fe, P64(ctx), P64(&data), P64(&frame), 0));
         CHECK("  in the epilog (add rsp,28 / ret): no handler, same caller", h == 0 && rd64(P64(ctx) + 0xf8) == stack[5] && rd64(P64(ctx) + 0x98) == s + 0x30, 1);
@@ -509,6 +515,46 @@ int main(int argc, char **argv) {
     waitpid(pid, &st, 0);
     CHECK("divide by zero -> unhandled -> top-level filter with 0xC0000094", WIFEXITED(st) ? WEXITSTATUS(st) : 100 + st, 10);
 
+    // a stack overflow (a child): rsp a little above the stack limit, a lifted function's frame runs into the guard ->
+    // EXCEPTION_STACK_OVERFLOW (not an access violation), and the top-level filter runs on the guard's freed upper half
+    fflush(stdout);
+    pid = fork();
+    if (!pid) {
+        K("SetUnhandledExceptionFilter", N(rt_thunk("seh_test.dll", "uef")));
+        static uint64_t rule[4] = {0, 0, 1, 0};
+        C.rsp = (rd64(C.gs_base + 0x10) + 0xc0) & ~15ull;  // CanSend's push rbx / its import call then cross the limit (less: call_guest's own push faults)
+        G(CAN_SEND, P64(rule));
+        _exit(1);
+    }
+    waitpid(pid, &st, 0);
+    CHECK("stack overflow in CanSend -> 0xC00000FD (fault address in the guard) -> top-level filter on the guarantee",
+          WIFEXITED(st) ? WEXITSTATUS(st) : 100 + st, 15);
+
+    // AS64's fatal error with no handler (a child): EXCEPTION_APP_ERROR 0x0BAD0001 raised as RaiseAppError does
+    // (eExceptionHandler.cpp: parameters file, line, message, 0) -> the log names them
+    {
+        char path[] = "/tmp/seh_test_apperr.XXXXXX";
+        int fd = mkstemp(path);
+        fflush(stdout), fflush(stderr);
+        pid = fork();
+        if (!pid) {
+            dup2(fd, 2);
+            static uint64_t args[4];
+            args[0] = P64("gem\\core\\x.cpp"), args[1] = 42, args[2] = P64("boom"), args[3] = 0;
+            K("RaiseException", N(0x0bad0001, 1, 4, P64(args)));
+            _exit(1);
+        }
+        waitpid(pid, &st, 0);
+        char out[4096] = {0};
+        pread(fd, out, sizeof out - 1, 0);
+        close(fd), unlink(path);
+        CHECK("AS64 app error 0x0BAD0001 unhandled -> logged as file:line: message", strstr(out, "AS64 error at gem\\core\\x.cpp:42: boom") != NULL, 1);
+        char ev[4096] = {0};
+        FILE *ef = fopen(rt_crash_event_path(), "r");
+        if (ef) fread(ev, 1, sizeof ev - 1, ef), fclose(ef);
+        CHECK("  and recorded as a crash event (0bad0001) in the test's own HOME", strstr(rt_crash_event_path(), home) && strstr(ev, "\t0bad0001\t"), 1);
+    }
+
     // an invalid disposition (a child): STATUS_INVALID_DISPOSITION, noncontinuable, the first exception chained
     fflush(stdout);
     pid = fork();
@@ -536,8 +582,8 @@ int main(int argc, char **argv) {
 
         // the msvcp140 throwers bind to the exe's own (tools/crt_alias.py SAME), lifted
         uint64_t xlen = crt_alias("MSVCP140.dll", "?_Xlength_error@std@@YAXPEBD@Z"), tce = crt_alias("MSVCP140.dll", "?_Throw_Cpp_error@std@@YAXH@Z");
-        CHECK("crt_alias ?_Xlength_error -> as64.exe std::_Xlength_error", xlen, 0x140f7f440ull);
-        CHECK("crt_alias ?_Throw_Cpp_error -> as64.exe std::_Throw_Cpp_error", tce, 0x140f846c0ull);
+        CHECK("crt_alias ?_Xlength_error -> as64.exe std::_Xlength_error", xlen, 0x140fa94b0ull);
+        CHECK("crt_alias ?_Throw_Cpp_error -> as64.exe std::_Throw_Cpp_error", tce, 0x140fae730ull);
         CHECK("  both in FN_TABLE", rt_lookup(xlen) && rt_lookup(tce), 1);
         for (int k = 0; k < 2; k++) {  // each throws a C++ exception: nothing catches it -> the top-level filter (a child)
             fflush(stdout);
@@ -587,7 +633,7 @@ int main(int argc, char **argv) {
         memset(mtx, 0, sizeof mtx), memset(cond, 0, sizeof cond);
         wr32(P64(mtx), 1);  // _Mtx_plain
         CW_MTX = P64(mtx), CW_COND = P64(cond);
-        G(0x140f85360ull /* the exe's _Mtx_lock */, P64(mtx));
+        G(0x140faf3e0ull /* the exe's _Mtx_lock */, P64(mtx));
         uint32_t tid = (uint32_t)K("GetCurrentThreadId", 0, NULL);
         pthread_t th;
         pthread_create(&th, NULL, cnd_waker, NULL);
@@ -596,7 +642,7 @@ int main(int argc, char **argv) {
         CHECK("_Cnd_wait: the waker took the free mutex, then woke it: returns 0", rc == 0 && cw_saw_free, 1);
         CHECK("  owner and count back", rd32(P64(mtx) + 0x48) == tid && rd32(P64(mtx) + 0x4c) == 1, 1);
         CHECK("  the SRW lock held again", (uint32_t)K("TryAcquireSRWLockExclusive", N(P64(mtx) + 0x10)), 0);
-        G(0x140f853f0ull /* _Mtx_unlock */, P64(mtx));
+        G(0x140faf470ull /* _Mtx_unlock */, P64(mtx));
         CHECK("  _Mtx_unlock after it frees the lock", (uint32_t)K("TryAcquireSRWLockExclusive", N(P64(mtx) + 0x10)), 1);
     }
 

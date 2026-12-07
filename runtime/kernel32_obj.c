@@ -169,9 +169,7 @@ HOST(kernel32, DuplicateHandle) {
 }
 
 // ---- events and semaphores ----
-static uint64_t named_or_new(CPU *c, enum ObjKind k, uint64_t wname, Obj **out) {
-    char name[512] = "";
-    if (wname) utf16_to_utf8(wname, name, sizeof name);
+static uint64_t named_or_new_u8(CPU *c, enum ObjKind k, const char *name, Obj **out) {
     if (*name) {
         pthread_mutex_lock(&LOCK);
         Obj *o = find_named(k, name);
@@ -188,10 +186,27 @@ static uint64_t named_or_new(CPU *c, enum ObjKind k, uint64_t wname, Obj **out) 
     set_last_error(c, h ? 0 : ERROR_NOT_ENOUGH_MEMORY);
     return h;
 }
+static uint64_t named_or_new(CPU *c, enum ObjKind k, uint64_t wname, Obj **out) {
+    char name[512] = "";
+    if (wname) utf16_to_utf8(wname, name, sizeof name);
+    return named_or_new_u8(c, k, name, out);
+}
+// The ANSI names (the Miles DLLs): ASCII in practice (bytes past 127 are taken as UTF-8, not code page 1252)
+static uint64_t named_or_new_a(CPU *c, enum ObjKind k, uint64_t aname, Obj **out) {
+    char name[512] = "";
+    if (aname) snprintf(name, sizeof name, "%s", (const char *)P(aname));
+    return named_or_new_u8(c, k, name, out);
+}
 // CreateEventW(security, manual reset, initial state, name)
 HOST(kernel32, CreateEventW) {
     Obj *o;
     uint64_t h = named_or_new(c, OBJ_EVENT, ARG(3), &o);
+    if (o) o->manual = ARG(1) != 0, o->signaled = ARG(2) != 0;
+    ret_i64(c, h);
+}
+HOST(kernel32, CreateEventA) {
+    Obj *o;
+    uint64_t h = named_or_new_a(c, OBJ_EVENT, ARG(3), &o);
     if (o) o->manual = ARG(1) != 0, o->signaled = ARG(2) != 0;
     ret_i64(c, h);
 }
@@ -213,12 +228,48 @@ static int event_op(CPU *c, uint64_t h, int set) {
 }
 HOST(kernel32, SetEvent) { ret_i32(c, event_op(c, ARG(0), 1)); }
 HOST(kernel32, ResetEvent) { ret_i32(c, event_op(c, ARG(0), 0)); }
+// CreateMutexW(security, initially owned, name). Mutexes (Miles: mss64.dll's API lock). shortcut: a mutex whose owner
+// ends is not abandoned (Windows hands it to the next waiter with WAIT_ABANDONED); upgrade if a thread ever exits
+// holding one (Miles takes and releases it inside each call).
+HOST(kernel32, CreateMutexW) {
+    Obj *o;
+    uint64_t h = named_or_new(c, OBJ_MUTEX, ARG(2), &o);
+    if (o && ARG(1)) o->tid = thread_self(c)->tid, o->count = 1;
+    ret_i64(c, h);
+}
+HOST(kernel32, CreateMutexA) {
+    Obj *o;
+    uint64_t h = named_or_new_a(c, OBJ_MUTEX, ARG(2), &o);
+    if (o && ARG(1)) o->tid = thread_self(c)->tid, o->count = 1;
+    ret_i64(c, h);
+}
+// ReleaseMutex(handle): only the owner releases, once per acquisition
+HOST(kernel32, ReleaseMutex) {
+    Obj *o OBJ_HELD = obj_get(ARG(0), OBJ_MUTEX);
+    if (!o) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
+    uint64_t self = thread_self(c)->tid;
+    pthread_mutex_lock(&LOCK);
+    int ok = o->count > 0 && o->tid == self;
+    if (ok && !--o->count) o->tid = 0;
+    pthread_mutex_unlock(&LOCK);
+    if (!ok) return set_last_error(c, 288), ret_i32(c, 0);  // ERROR_NOT_OWNER
+    obj_signal();
+    ret_i32(c, 1);
+}
 // CreateSemaphoreW(security, initial, maximum, name)
 HOST(kernel32, CreateSemaphoreW) {
     int32_t init = (int32_t)ARG(1), max = (int32_t)ARG(2);
     if (max <= 0 || init < 0 || init > max) return set_last_error(c, ERROR_INVALID_PARAMETER), ret_i64(c, 0);
     Obj *o;
     uint64_t h = named_or_new(c, OBJ_SEMAPHORE, ARG(3), &o);
+    if (o) o->count = init, o->max = max;
+    ret_i64(c, h);
+}
+HOST(kernel32, CreateSemaphoreA) {
+    int32_t init = (int32_t)ARG(1), max = (int32_t)ARG(2);
+    if (max <= 0 || init < 0 || init > max) return set_last_error(c, ERROR_INVALID_PARAMETER), ret_i64(c, 0);
+    Obj *o;
+    uint64_t h = named_or_new_a(c, OBJ_SEMAPHORE, ARG(3), &o);
     if (o) o->count = init, o->max = max;
     ret_i64(c, h);
 }
@@ -248,8 +299,9 @@ static void exact_sleep(uint64_t ns) {
     if (!tb.denom) mach_timebase_info(&tb);
     mach_wait_until(mach_absolute_time() + ns * tb.denom / tb.numer);
 }
-static int ready(Obj *o) {  // LOCK held
+static int ready(Obj *o, uint64_t self) {  // LOCK held; self: the waiting thread's id (a mutex it owns is ready)
     switch (o->kind) {
+    case OBJ_MUTEX: return !o->count || o->tid == self;
     case OBJ_TIMER:
         if (o->due && now_ns() >= o->due) o->signaled = 1, o->due = o->period ? o->due + o->period : 0;
         return o->signaled;
@@ -259,8 +311,9 @@ static int ready(Obj *o) {  // LOCK held
     default: return 1;  // a file or mapping handle: always signaled, as Windows reports for files
     }
 }
-static void consume(Obj *o) {  // LOCK held: the wait's side effect on a satisfied object
-    if ((o->kind == OBJ_EVENT || o->kind == OBJ_TIMER) && !o->manual) o->signaled = 0;
+static void consume(Obj *o, uint64_t self) {  // LOCK held: the wait's side effect on a satisfied object
+    if (o->kind == OBJ_MUTEX) o->tid = self, o->count++;
+    else if ((o->kind == OBJ_EVENT || o->kind == OBJ_TIMER) && !o->manual) o->signaled = 0;
     else if (o->kind == OBJ_SEMAPHORE) o->count--;
 }
 // ---- waitable timers (eMainThread.cpp WaitForFrameDeadline: the frame limiter's high-resolution timer) ----
@@ -319,18 +372,19 @@ uint32_t obj_wait(CPU *c, int n, const uint64_t *hs, int all, uint32_t ms) {
     for (; got < n; got++)
         if (!(os[got] = waitable(c, hs[got], &tmp[got]))) { set_last_error(c, ERROR_INVALID_HANDLE), r = WAIT_FAILED; goto out; }
     int pump = obj_pumps();
+    uint64_t self = thread_self(c)->tid;
     uint64_t dl = ms != INFINITE ? now_ns() + (uint64_t)ms * 1000000 : 0;
     pthread_mutex_lock(&LOCK);
     __atomic_add_fetch(&WAITERS, 1, __ATOMIC_SEQ_CST);
     for (;;) {
         if (all) {
             int k = 0;
-            while (k < n && ready(os[k])) k++;
-            if (k == n) { for (k = 0; k < n; k++) consume(os[k]); r = WAIT_OBJECT_0; break; }
+            while (k < n && ready(os[k], self)) k++;
+            if (k == n) { for (k = 0; k < n; k++) consume(os[k], self); r = WAIT_OBJECT_0; break; }
         } else {
             int k = 0;
-            while (k < n && !ready(os[k])) k++;
-            if (k < n) { consume(os[k]); r = WAIT_OBJECT_0 + (uint32_t)k; break; }
+            while (k < n && !ready(os[k], self)) k++;
+            if (k < n) { consume(os[k], self); r = WAIT_OBJECT_0 + (uint32_t)k; break; }
         }
         if (!ms) break;
         uint64_t until = dl;

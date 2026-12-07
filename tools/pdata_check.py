@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import lift  # noqa: E402
-from pe import ROOT, build_dir  # noqa: E402
+from pe import MILES, ROOT, build_dir  # noqa: E402
 
 OUT = ROOT / "build" / "pdata_check"
 SAVED = set(lift.SAVED)
@@ -74,7 +74,7 @@ def chain_root(img, uw):
 
 
 def main():
-    mods = sys.argv[1:] or ["as64", "icuuc77", "icuin77", "vcomp140"]
+    mods = sys.argv[1:] or ["as64", "icuuc77", "icuin77", "vcomp140", *MILES]
     OUT.mkdir(parents=True, exist_ok=True)
     syms = {}
     for line in open(ROOT / "build" / "syms.tsv"):

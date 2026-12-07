@@ -410,6 +410,117 @@ HOST(user32, GetWindowLongW) {
     default: return set_last_error(c, 1413 /* ERROR_INVALID_INDEX */), ret_i32(c, 0);
     }
 }
+// ---- the ANSI and enumeration calls mss64.dll makes to find the game's main window (Miles' AIL_HWND: the top-level window
+// of this process that is not owned and not a child, else the active, else the foreground one). The windows here are all
+// top-level and unowned; slot order stands in for the z-order (shortcut, as WindowFromPoint's: upgrade with a z-order
+// if overlapping windows appear).
+HOST(user32, GetWindowLongA) { host_user32_GetWindowLongW(c, sp); }
+// GetWindowLongPtrA(hwnd, index): the pointer-sized fields too (GWLP_WNDPROC -4, GWLP_HWNDPARENT -8: no owners here)
+HOST(user32, GetWindowLongPtrA) {
+    Win *w = win(ARG(0));
+    if (!w) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i64(c, 0);
+    switch ((int32_t)ARG(1)) {
+    case -4: return ret_i64(c, w->proc);
+    case -8: return ret_i64(c, 0);
+    case GWL_HINSTANCE: return ret_i64(c, EXE_BASE);
+    case GWL_USERDATA: return ret_i64(c, w->userdata);
+    default: return host_user32_GetWindowLongW(c, sp);
+    }
+}
+static uint64_t win_from(int i, int step) {  // the first used slot from i on, stepping by step (+1 / -1); 0 if none
+    for (; i >= 0 && i < MAX_WIN; i += step)
+        if (WINS[i].used) return HWND_LO + 4 * (uint64_t)i;
+    return 0;
+}
+HOST(user32, GetTopWindow) { ret_i64(c, ARG(0) ? 0 : win_from(0, 1)); }  // a window's children: none here
+// GetWindow(hwnd, GW_HWNDFIRST 0 / LAST 1 / NEXT 2 / PREV 3 / OWNER 4 / CHILD 5 / ENABLEDPOPUP 6)
+HOST(user32, GetWindow) {
+    if (!win(ARG(0))) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i64(c, 0);
+    int i = (int)((ARG(0) - HWND_LO) / 4);
+    switch ((uint32_t)ARG(1)) {
+    case 0: return ret_i64(c, win_from(0, 1));
+    case 1: return ret_i64(c, win_from(MAX_WIN - 1, -1));
+    case 2: return ret_i64(c, win_from(i + 1, 1));
+    case 3: return ret_i64(c, win_from(i - 1, -1));
+    default: return ret_i64(c, 0);  // no owners, children or popups
+    }
+}
+// GetWindowThreadProcessId(hwnd, &pid) -> the creating thread's id (the thread whose queue gets its messages)
+HOST(user32, GetWindowThreadProcessId) {
+    Win *w = win(ARG(0));
+    if (!w) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
+    if (ARG(1)) wr32(ARG(1), GUEST_PID);
+    ret_i32(c, THREAD_TID(w->owner));
+}
+HOST(user32, GetActiveWindow) { ret_i64(c, win(FOCUS) ? FOCUS : 0); }
+HOST(user32, GetForegroundWindow) { ret_i64(c, win(FOCUS) && SDL_GetKeyboardFocus() ? FOCUS : 0); }
+
+// wsprintfA(out, format, ...) -> characters written. Windows' own small printf: flags - 0 #, width, precision, size
+// prefixes l h I64 I32, types c C d i u x X s S p; no floats; at most 1024 bytes with the NUL (Miles' driver and error
+// text). A type it doesn't know is copied as itself, as Windows does. Arguments: 8-byte slots after the format.
+int wsprintf_a(CPU *c, uint64_t sp, char *out, const char *f, int first) {
+    int n = 0, k = first;
+    enum { MAX = 1024 };
+    for (; *f && n < MAX - 1; f++) {
+        if (*f != '%') { out[n++] = *f; continue; }
+        f++;
+        if (*f == '%') { out[n++] = '%'; continue; }
+        char spec[32] = "%";
+        int sl = 1;
+        while (strchr("-0#", *f) && sl < 8) spec[sl++] = *f++;
+        while (*f >= '0' && *f <= '9' && sl < 16) spec[sl++] = *f++;
+        if (*f == '.') { spec[sl++] = *f++; while (*f >= '0' && *f <= '9' && sl < 24) spec[sl++] = *f++; }
+        int wide = 0, big = 0;
+        if (*f == 'l') wide = 1, f++;
+        else if (*f == 'h') wide = -1, f++;
+        else if (!strncmp(f, "I64", 3)) big = 1, f += 3;
+        else if (!strncmp(f, "I32", 3)) f += 3;
+        char t[1024];
+        uint64_t v = ARG(k);
+        switch (*f) {
+        case 'c': case 'C': {
+            int w = *f == 'C' ? wide >= 0 : wide > 0;  // C: wide unless h
+            char ch[8] = {(char)(w && (uint16_t)v > 127 ? '?' : (char)v), 0};
+            k++, spec[sl++] = 's', spec[sl] = 0;
+            snprintf(t, sizeof t, spec, ch);
+            break;
+        }
+        case 'd': case 'i': case 'u': case 'x': case 'X':
+            k++;
+            if (big) spec[sl++] = 'l', spec[sl++] = 'l';
+            spec[sl++] = *f == 'i' ? 'd' : *f, spec[sl] = 0;
+            if (big) snprintf(t, sizeof t, spec, (unsigned long long)v);
+            else if (*f == 'd' || *f == 'i') snprintf(t, sizeof t, spec, wide < 0 ? (int)(int16_t)v : (int)(int32_t)v);
+            else snprintf(t, sizeof t, spec, wide < 0 ? (unsigned)(uint16_t)v : (unsigned)(uint32_t)v);
+            break;
+        case 'p':
+            k++;
+            snprintf(t, sizeof t, "%016llX", (unsigned long long)v);
+            break;
+        case 's': case 'S': {
+            int w = *f == 'S' ? wide >= 0 : wide > 0;
+            char u[1024];
+            const char *str = !v ? "(null)" : w ? (utf16_to_utf8(v, u, sizeof u) ? u : "") : (const char *)P(v);
+            k++, spec[sl++] = 's', spec[sl] = 0;
+            snprintf(t, sizeof t, spec, str);
+            break;
+        }
+        default:
+            if (!*f) { f--; t[0] = 0; break; }
+            t[0] = *f, t[1] = 0;
+        }
+        for (const char *q = t; *q && n < MAX - 1; q++) out[n++] = *q;
+    }
+    out[n] = 0;
+    return n;
+}
+HOST(user32, wsprintfA) {
+    char buf[1024];
+    int n = wsprintf_a(c, sp, buf, ARG_STR(1), 2);
+    memcpy(ARG_PTR(0), buf, (size_t)n + 1);
+    ret_i32(c, n);
+}
+
 HOST(user32, SetWindowLongW) {
     Win *w = win(ARG(0));
     if (!w) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);

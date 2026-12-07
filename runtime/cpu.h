@@ -48,6 +48,7 @@ typedef struct CPU {
     // exception handling (runtime/seh.c): this thread's innermost landing (SehLanding) and host-to-guest call
     // (HostEntry, host.h)
     void *seh_landings, *host_top;
+    uint64_t mm[8];    // MMX (Miles' MP3 decoder; tools/lift.py lift_mmx)
 } CPU;
 
 typedef void (*GuestFn)(CPU *restrict c);

@@ -159,6 +159,12 @@ HOST(kernel32, HeapReAlloc) {  // (heap, flags, mem, bytes); HEAP_ZERO_MEMORY ze
     ret_i64(c, heap_block(q, size));
 }
 HOST(kernel32, HeapSetInformation) { ret_i32(c, 1); }
+// HeapCreate(options, initial, maximum) / HeapDestroy(heap): the Miles providers' old static CRT (_heap_init) makes a
+// heap of its own. A handle of its own (HeapAlloc & co. on it are the host malloc, as on every heap here).
+// shortcut: HeapDestroy doesn't free the blocks still in the heap (Windows does); its only callers are the providers'
+// CRT at DLL_PROCESS_DETACH, at process exit. Upgrade if a heap is destroyed while the process goes on.
+HOST(kernel32, HeapCreate) { ret_i64(c, (uint64_t)(uintptr_t)malloc(16)); }
+HOST(kernel32, HeapDestroy) { if (ARG(0) != PROCESS_HEAP) free(ARG_PTR(0)); ret_i32(c, ARG(0) != PROCESS_HEAP); }
 // GetProcessHeaps(n, handles) -> the number of heaps: one, every heap handle being the host malloc.
 HOST(kernel32, GetProcessHeaps) { if ((uint32_t)ARG(0) >= 1 && ARG(1)) wr64(ARG(1), PROCESS_HEAP); ret_i32(c, 1); }
 // HeapSummary(heap, flags, HEAP_SUMMARY { DWORD cb; SIZE_T cbAllocated @8, cbCommitted @16, cbReserved @24,
@@ -192,6 +198,7 @@ HOST(kernel32, GlobalAlloc) {
     size_t n = ARG(1) ? ARG(1) : 1;
     ret_i64(c, (uint64_t)(uintptr_t)((uint32_t)ARG(0) & 0x40 ? calloc(1, n) : malloc(n)));  // GMEM_ZEROINIT 0x40
 }
+HOST(kernel32, GlobalFree) { free(ARG_PTR(0)); ret_i64(c, 0); }  // NULL: freed
 HOST(kernel32, GlobalLock) { ret_i64(c, ARG(0)); }
 HOST(kernel32, GlobalUnlock) { set_last_error(c, 0); ret_i32(c, 0); }  // 0 + NO_ERROR: not locked any more
 
@@ -246,6 +253,35 @@ HOST(kernel32, GetSystemWindowsDirectoryW) {
     if (!ARG(0) || cap <= n) return ret_i32(c, n + 1);
     ret_i32(c, utf8_to_utf16(W, ARG(0), cap));
 }
+// GetWindowsDirectoryA / GetSystemDirectoryA(buffer, size) -> length, or the size needed with the NUL: the same
+// C:\Windows as GetSystemWindowsDirectoryW (mss64.dll compares its own folder with them before loading a provider).
+static void dir_a(CPU *c, uint64_t sp, const char *d) {
+    uint32_t cap = (uint32_t)ARG(1), n = (uint32_t)strlen(d);
+    if (!ARG(0) || cap <= n) return ret_i32(c, n + 1);
+    memcpy(ARG_PTR(0), d, n + 1);
+    ret_i32(c, n);
+}
+HOST(kernel32, GetWindowsDirectoryA) { dir_a(c, sp, "C:\\Windows"); }
+HOST(kernel32, GetSystemDirectoryA) { dir_a(c, sp, "C:\\Windows\\system32"); }
+// GetProfileStringA(section, key, default, out, size) -> characters copied: win.ini, which doesn't exist here (a clean
+// Windows 10 has no [MSS] section either: Miles reads "MSS" "Reset"), so the default, trailing blanks dropped as Windows
+// does. A NULL section or key asks for the names: none (an empty double-NUL list).
+HOST(kernel32, GetProfileStringA) {
+    uint32_t size = (uint32_t)ARG(4);
+    char *out = ARG_PTR(3);
+    if (!out || !size) return ret_i32(c, 0);
+    if (!ARG(0) || !ARG(1)) { out[0] = 0; if (size > 1) out[1] = 0; return ret_i32(c, 0); }
+    const char *d = ARG(2) ? ARG_STR(2) : "";
+    size_t n = strlen(d);
+    while (n && d[n - 1] == ' ') n--;
+    if (n > size - 1) n = size - 1;
+    memcpy(out, d, n), out[n] = 0;
+    ret_i32(c, (uint32_t)n);
+}
+HOST(kernel32, lstrcatA) { strcat(ARG_PTR(0), ARG_STR(1)); ret_i64(c, ARG(0)); }
+// SetErrorMode(mode) -> the previous mode. Only critical-error dialogs and Windows' "missing DLL" boxes depend on it,
+// and this runtime shows neither: kept for the next caller.
+HOST(kernel32, SetErrorMode) { static uint32_t mode; ret_i32(c, __atomic_exchange_n(&mode, (uint32_t)ARG(0), __ATOMIC_SEQ_CST)); }
 // GlobalMemoryStatusEx(MEMORYSTATUSEX *: dwLength @0, dwMemoryLoad @4, ullTotalPhys @8, ullAvailPhys @16,
 // ullTotalPageFile @24, ullAvailPageFile @32, ullTotalVirtual @40, ullAvailVirtual @48, ullAvailExtendedVirtual @56).
 // Available physical memory: free + inactive + purgeable pages (what macOS can hand out without paging). shortcut: the

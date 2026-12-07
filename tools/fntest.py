@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pe import ROOT, game_dir  # noqa: E402
+from pe import MILES, ROOT, game_dir  # noqa: E402
 
 OUT = ROOT / "build" / "fntest"
 SYMS = {}
@@ -107,7 +107,7 @@ def main():
     subprocess.run(cc + ["-arch", "x86_64", "-ffp-model=strict", str(rt / "rt.c"), str(rt / "fntest.c"),
                          "-o", str(OUT / "fntest_x86")], check=True)
     # all four modules: inline caches (tools/lift.py) call ICU / vcomp functions directly from as64.exe code
-    objs = sorted(str(p) for m in ("as64", "icuuc77", "icuin77", "vcomp140") for p in (ROOT / "build" / m / "obj").glob("*.o"))
+    objs = sorted(str(p) for m in ("as64", "icuuc77", "icuin77", "vcomp140", *MILES) for p in (ROOT / "build" / m / "obj").glob("*.o"))
     subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "fn_table.py"), str(OUT / "fn_table.c"), "as64"], check=True)
     objs.append(str(OUT / "fn_table.c"))
     subprocess.run(cc + ["-arch", "arm64", str(rt / "rt.c"), str(rt / "proc.c"), str(rt / "fntest.c"), *objs, "-o", str(OUT / "fntest_arm")],

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/attr.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -473,9 +474,17 @@ HOST(kernel32, GetFileTime) {  // (handle, &creation, &last access, &last write)
     if (ARG(3)) wr64(ARG(3), filetime(st.st_mtimespec));
     ret_i32(c, 1);
 }
-HOST(kernel32, SetFileTime) {  // (handle, &creation, &access, &write); NULL or 0 keeps a time. shortcut: creation not set
+// (handle, &creation, &access, &write); NULL or 0 keeps a time. AS64 1.2.15 sets the running flag's creation time
+// (its "started" in the previous-run notice): APFS keeps it as the birth time.
+HOST(kernel32, SetFileTime) {
     FILE_FD(fd, ARG(0));
     if (fd < 0) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
+    uint64_t cft = ARG(1) ? rd64(ARG(1)) : 0;
+    if (cft && cft != ~0ull) {
+        struct attrlist al = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME};
+        struct timespec ct = {(time_t)unix_secs(cft), (long)(cft % 10000000) * 100};
+        if (fsetattrlist(fd, &al, &ct, sizeof ct, 0)) return set_last_error(c, io_error(errno)), ret_i32(c, 0);
+    }
     struct timespec t[2] = {{0, UTIME_OMIT}, {0, UTIME_OMIT}};
     for (int i = 0; i < 2; i++) {
         uint64_t ft = ARG(2 + i) ? rd64(ARG(2 + i)) : 0;
@@ -705,6 +714,39 @@ HOST(kernel32, FindNextFileW) {
     if (!find_next(o->data, ARG(1))) return set_last_error(c, ERROR_NO_MORE_FILES), ret_i32(c, 0);
     ret_i32(c, 1);
 }
+// The ANSI forms (mss64.dll's provider search, "<redist>\*.asi"): WIN32_FIND_DATAA is 320 bytes, the same 44 bytes of
+// attribute data, cFileName[260] @44, cAlternateFileName[14] @304 (left empty). Names as UTF-8 (ASCII in practice).
+static int find_next_a(Find *f, uint64_t fd) {
+    uint8_t w[592];
+    char name[4 * 260];
+    while (find_next(f, (uint64_t)(uintptr_t)w)) {
+        if (!utf16_to_utf8((uint64_t)(uintptr_t)(w + 44), name, sizeof name) || strlen(name) > 259) continue;
+        memset((void *)(uintptr_t)fd, 0, 320);
+        memcpy((void *)(uintptr_t)fd, w, 44);
+        memcpy((void *)(uintptr_t)(fd + 44), name, strlen(name) + 1);
+        return 1;
+    }
+    return 0;
+}
+HOST(kernel32, FindFirstFileA) {  // (pattern, WIN32_FIND_DATAA *)
+    char host[PATH_MAX];
+    if (!path_a(ARG(0), host, sizeof host)) return set_last_error(c, ERROR_PATH_NOT_FOUND), ret_i64(c, INVALID_HANDLE);
+    uint8_t w[592];
+    uint64_t h = find_first(c, host, (uint64_t)(uintptr_t)w);  // the first match, in wide form
+    if (h != INVALID_HANDLE) {
+        Obj *o OBJ_HELD = obj_get(h, OBJ_FIND);
+        Find *f = o->data;
+        f->i--;  // the match find_next just consumed, again in the ANSI form (skipped entries lie before it)
+        if (!find_next_a(f, ARG(1))) { obj_close(h), find_free(f); return set_last_error(c, ERROR_FILE_NOT_FOUND), ret_i64(c, INVALID_HANDLE); }
+    }
+    ret_i64(c, h);
+}
+HOST(kernel32, FindNextFileA) {
+    Obj *o OBJ_HELD = obj_get(ARG(0), OBJ_FIND);
+    if (!o) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
+    if (!find_next_a(o->data, ARG(1))) return set_last_error(c, ERROR_NO_MORE_FILES), ret_i32(c, 0);
+    ret_i32(c, 1);
+}
 HOST(kernel32, FindClose) {
     Obj *o OBJ_HELD = obj_get(ARG(0), OBJ_FIND);
     if (!o) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
@@ -852,6 +894,18 @@ HOST(kernel32, FileTimeToSystemTime) {
 }
 // UTC -> local with the host's time zone rules at that instant. (Windows uses the current bias for every date; the
 // two agree outside DST changeovers. Only display code uses it.)
+// SystemTimeToFileTime(&st, &ft): wDayOfWeek ignored; a field out of range (or a day the month lacks) fails as Windows.
+// AS64 1.2.15: GetCurrentUnixTime, the previous-run notice.
+HOST(kernel32, SystemTimeToFileTime) {
+    uint64_t st = ARG(0);
+    int y = rd16(st), mo = rd16(st + 2), d = rd16(st + 6), h = rd16(st + 8), mi = rd16(st + 10), se = rd16(st + 12), ms = rd16(st + 14);
+    struct tm t = {.tm_sec = se, .tm_min = mi, .tm_hour = h, .tm_mday = d, .tm_mon = mo - 1, .tm_year = y - 1900};
+    time_t u = timegm(&t);
+    if (y < 1601 || y > 30827 || mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || se > 59 || ms > 999 || t.tm_mday != d)
+        return set_last_error(c, ERROR_INVALID_PARAMETER), ret_i32(c, 0);  // timegm normalised a day past the month's end
+    wr64(ARG(1), (uint64_t)((int64_t)u + FILETIME_UNIX_EPOCH_SECS) * 10000000 + (uint64_t)ms * 10000);
+    ret_i32(c, 1);
+}
 HOST(kernel32, FileTimeToLocalFileTime) {
     uint64_t ft = rd64(ARG(0));
     time_t s = (time_t)unix_secs(ft);

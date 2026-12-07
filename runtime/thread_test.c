@@ -295,6 +295,28 @@ int main(void) {
         static uint8_t big[64 * 300];
         CHECK("  all: succeeds, walks by Size to the group last", K(GetLogicalProcessorInformationEx, 0xffff, (uint64_t)(uintptr_t)big, (uint64_t)(uintptr_t)&all) == 1 && ({ uint32_t o = 0, last = 0, sz; while (o < all) { last = o; memcpy(&sz, big + o + 4, 4); o += sz; } o == all && big[last] == 4; }), 1);
     }
+    // GetLogicalProcessorInformation (the old form; Miles' mixer reads core and package masks from it)
+    {
+        uint32_t len = 0;
+        static uint8_t b[32 * 400];
+        CHECK("GetLogicalProcessorInformation size query fails", K(GetLogicalProcessorInformation, 0, (uint64_t)(uintptr_t)&len), 0);
+        int ok = K(GetLogicalProcessorInformation, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)&len) == 1 && len % 32 == 0 && len <= sizeof b;
+        int cores = 0, pkgs = 0, l1 = 0, l2 = 0, n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+        uint64_t coremask = 0, pkgmask = 0;
+        for (uint32_t o = 0; ok && o < len; o += 32) {
+            uint64_t m;
+            uint32_t rel;
+            memcpy(&m, b + o, 8), memcpy(&rel, b + o + 8, 4);
+            if (rel == 0) cores++, coremask |= m, ok &= __builtin_popcountll(m) == 1;
+            if (rel == 3) pkgs++, pkgmask = m;
+            if (rel == 2) l1 += b[o + 16] == 1, l2 += b[o + 16] == 2;
+            ok &= rel <= 3;
+        }
+        uint64_t all = n >= 64 ? ~0ull : (1ull << n) - 1;
+        printf("     %d cores, %d packages, %d L1 and %d L2 caches\n", cores, pkgs, l1, l2);
+        CHECK("  then one core entry per processor, one package of all, L1 and L2 caches",
+              ok && cores == (n > 64 ? 64 : n) && coremask == all && pkgs == 1 && pkgmask == all && l1 == 2 * cores && l2 > 0, 1);
+    }
     // SuspendThread / GetThreadContext / ResumeThread, the thread snapshot (the hang watchdog), TerminateThread
     {
         Job s = {.mode = SPIN};

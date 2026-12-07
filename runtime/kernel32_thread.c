@@ -239,6 +239,14 @@ HOST(kernel32, GetExitCodeThread) {  // (handle, &code): STILL_ACTIVE while it r
     wr32(ARG(1), code);
     ret_i32(c, 1);
 }
+HOST(kernel32, GetThreadPriority) {  // (handle) -> the Windows priority last set (THREAD_PRIORITY_NORMAL 0 at start)
+    Obj *o OBJ_HELD = thread_obj(c, ARG(0));
+    if (!o) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0x7fffffff);  // THREAD_PRIORITY_ERROR_RETURN
+    obj_lock();
+    int prio = o->prio;
+    obj_unlock();
+    ret_i32(c, (uint32_t)prio);
+}
 HOST(kernel32, SetThreadPriority) {  // (handle, priority)
     Obj *o OBJ_HELD = thread_obj(c, ARG(0));
     if (!o) return set_last_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);

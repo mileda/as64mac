@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from pe import build_dir, load
 
-VERSION = 1
+VERSION = 2  # 2: folded FuncInfo4 read for every function using it
 NEG = [1, 2, 1, 3, 1, 2, 1, 4, 1, 2, 1, 3, 1, 2, 1, 5]  # FH4 ReadUnsigned: encoded length by the low 4 bits
 
 
@@ -165,22 +165,60 @@ def analyse(module, with_setjmp=True):
                 "__GSHandlerCheck" if img.read(h, 8) == bytes.fromhex("4883ec284d8b4138") else hex(h)
         return nm
 
+    # A module with a static CRT and no PDB (the Miles DLLs): its own handlers are neither named nor import stubs, so
+    # they are told by what every function using one passes as handler data: an FH3 FuncInfo (magic 0x1993052x) or a
+    # C scope table (count, then {begin, end, filter, target} RVAs with begin/end inside that function).
+    users = {}
+    for b, e, uw in pdata:
+        hd = handler_data(img, uw)
+        if hd:
+            users.setdefault(hd[0], []).append((b, e, hd[1]))
+
+    def fh3(data):
+        r = img.u32(data)
+        return 0 < r < img.size - 4 and img.u32(img.base + r) in (0x19930520, 0x19930521, 0x19930522)
+
+    def scope_table(b, e, data):
+        n = img.u32(data)
+        if not 0 < n < 64:
+            return False
+        for k in range(n):
+            beg, end, flt, jt = (img.u32(data + 4 + 16 * k + 4 * j) for j in range(4))
+            if not (b <= img.base + beg < img.base + end <= e and (flt == 1 or 0 < flt < img.size)
+                    and (jt == 0 or b <= img.base + jt < e)):
+                return False
+        return True
+
+    def structural(h):
+        us = users.get(h, [])
+        if us and all(fh3(d) for b, e, d in us):
+            return "__CxxFrameHandler3"
+        if us and all(scope_table(b, e, d) for b, e, d in us):
+            return "__C_specific_handler"
+        return None
+
     conts, stats, skipped = {}, Counter(), Counter()
-    seen_fi = set()
+    seen_fi, fh4_users = set(), {}
     for b, e, uw in pdata:
         hd = handler_data(img, uw)
         if not hd:
             continue
         h, data = hd
         nm = kind(h)
+        if nm.startswith("0x"):
+            nm = structural(h) or nm
         found, funclets = [], []
         if nm in ("__CxxFrameHandler4", "__GSHandlerCheck_EH4"):
+            # keyed by function too: the linker folds identical FuncInfo4 of look-alike functions (xerces'
+            # SG/IG/DGXMLScanner::scanDocument share one), and its continuations are offsets from each one's start
             fi = img.base + img.u32(data)
-            if fi in seen_fi:
+            if (fi, b) in seen_fi:
                 continue
-            seen_fi.add(fi)
+            seen_fi.add((fi, b))
             found, funclets = fh4_continuations(img, fi, b)
             stats["fh4 metadata"] += len(found)
+            if fh4_users.setdefault(fi, set()).add(b) is None and len(fh4_users[fi]) > 1:
+                stats["fh4 folded FuncInfo, another function"] += len(found)
         elif nm in ("__CxxFrameHandler3", "__GSHandlerCheck_EH"):
             fi = img.base + img.u32(data)
             if fi not in seen_fi:
@@ -228,7 +266,8 @@ def continuations(module="as64"):
     path = build_dir(module) / "ehinfo.pkl"
     try:
         v, conts = pickle.load(open(path, "rb"))
-        if v == VERSION:
+        # stale once discover.pkl (a new exe) is newer: a new AS64 version reused the old continuations (1.2.13 port)
+        if v == VERSION and path.stat().st_mtime >= (build_dir(module) / "discover.pkl").stat().st_mtime:
             return conts
     except (OSError, EOFError, pickle.UnpicklingError, ValueError):
         pass

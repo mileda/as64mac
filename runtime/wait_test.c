@@ -137,6 +137,20 @@ static void *ponger(void *arg) {
     }
     return NULL;
 }
+// WaitOnAddress / WakeByAddressSingle (AS64 1.2.13): a waiter on another thread loops while WORD is 0 (INFINITE
+// waits); the main thread sets WORD and wakes one. A working wake ends the wait at once, not at the 16 ms slice end.
+static volatile uint32_t WORD;
+static double WOKE_AT;
+static uint64_t callsy(CPU *c, const char *fn, int n, const uint64_t *a) { return call_guest(c, rt_thunk("api-ms-win-core-synch-l1-2-0.dll", fn), n, (uint64_t *)a); }
+static void *addr_waiter(void *arg) {
+    (void)arg;
+    CPU *c = calloc(1, sizeof *c);
+    rt_thread_init(c);
+    uint32_t zero = 0;
+    while (!WORD) callsy(c, "WaitOnAddress", 4, (uint64_t[]){(uint64_t)(uintptr_t)&WORD, (uint64_t)(uintptr_t)&zero, 4, 0xffffffffu});
+    WOKE_AT = now_ms();
+    return NULL;
+}
 int main(void) {
     rt_init();
     rt_thread_init(&C);
@@ -273,6 +287,24 @@ int main(void) {
         printf("     %d event ping-pongs in %.0f ms\n", PINGS, now_ms() - t0);
         CHECK("A1: 20000 ping-pongs over two auto-reset events, no lost wakeup", !timeouts && !PONG_TIMEOUTS);
         K(CloseHandle, PING), K(CloseHandle, PONG);
+    }
+    {
+        int fast = 0, rounds = 30;
+        double worst = 0;
+        for (int i = 0; i < rounds; i++) {
+            WORD = 0;
+            pthread_t t;
+            pthread_create(&t, NULL, addr_waiter, NULL);
+            usleep(3000);  // the waiter is asleep in WaitOnAddress
+            WORD = 1;
+            double t0 = now_ms();
+            callsy(&C, "WakeByAddressSingle", 1, (uint64_t[]){(uint64_t)(uintptr_t)&WORD});
+            pthread_join(t, NULL);
+            double d = WOKE_AT - t0;
+            fast += d < 5, worst = d > worst ? d : worst;
+        }
+        printf("     WakeByAddressSingle: %d of %d waits ended within 5 ms (worst %.1f ms)\n", fast, rounds, worst);
+        CHECK("WakeByAddressSingle wakes a WaitOnAddress(INFINITE) waiter at once, not at its 16 ms slice end", fast >= rounds - 2);
     }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;

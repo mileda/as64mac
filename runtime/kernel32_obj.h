@@ -8,7 +8,7 @@
 enum { OBJ_MAX = 1 << 24 };  // Windows' per-process handle limit (2^24); the table is zero-fill-on-demand memory
 
 enum ObjKind { OBJ_ANY, OBJ_FILE, OBJ_EVENT, OBJ_SEMAPHORE, OBJ_MAPPING, OBJ_THREAD, OBJ_PROCESS, OBJ_TIMER, OBJ_FIND, OBJ_TOKEN, OBJ_SNAPSHOT,
-               OBJ_PIPE };  // OBJ_PIPE: a named pipe end (kernel32_pipe.c; its state in data)
+               OBJ_PIPE, OBJ_MUTEX };  // OBJ_PIPE: a named pipe end (kernel32_pipe.c; its state in data); OBJ_MUTEX: owner in tid, recursion in count
 typedef struct Obj {
     enum ObjKind kind;
     int refs;               // handles naming it (DuplicateHandle)

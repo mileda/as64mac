@@ -1,6 +1,6 @@
 # as64mac
 
-**Men of War: Assault Squad 2 — AS64 1.2.10, running natively on Apple Silicon Macs.**
+**Men of War: Assault Squad 2 — AS64 1.2.15, running natively on Apple Silicon Macs.**
 
 No Wine, no CrossOver, no Rosetta, no emulator. The game's 64-bit Windows code (`as64.exe` from the
 [AS64](https://github.com/Pannoniae/as64) community release) is translated **ahead of time** into C and compiled
@@ -11,12 +11,12 @@ for ARM64 on your own Mac. The Windows APIs the game calls are reimplemented her
 | Direct3D 11, HLSL | Metal (shaders translated DXBC → Metal at run time) |
 | windows, keyboard, mouse (USER32) | SDL2 |
 | Steamworks (`steam_api64.dll`) | the Mac Steam client's own `libsteam_api` — profile, friends, lobbies, multiplayer |
-| Miles sound | Core Audio |
+| Miles sound (`mss64.dll` and its providers) | translated like the game; its `waveOut` output plays through Core Audio |
 | files, threads, sockets (kernel32, ws2_32) | macOS directly |
 
 The result is a normal arm64 program, `build/as64mac`.
 
-> **Version note:** as64mac is built for exactly **AS64 1.2.10** (the current release). Multiplayer needs the same AS64
+> **Version note:** as64mac is built for exactly **AS64 1.2.15** (the current release). Multiplayer needs the same AS64
 > version on both sides. When AS64 releases a new version, as64mac has to be ported to it before online play works
 > with players who updated.
 
@@ -55,16 +55,16 @@ steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir "$HOME/Games/Me
 (It asks for your password and Steam Guard code.) Copying the game folder from a Windows PC or a CrossOver
 bottle works too. This folder is only read, never written.
 
-## 2. Get AS64 1.2.10
+## 2. Get AS64 1.2.15
 
-Download `AS64.7z` from the [AS64 1.2.10 release](https://github.com/Pannoniae/as64/releases/tag/1.2.10) and unpack it
+Download `AS64.7z` from the [AS64 1.2.15 release](https://github.com/Pannoniae/as64/releases/tag/1.2.15) and unpack it
 into a folder of its own:
 
 ```bash
-mkdir -p "$HOME/Games/AS64-1.2.10" && 7zz x -o"$HOME/Games/AS64-1.2.10" ~/Downloads/AS64.7z
+mkdir -p "$HOME/Games/AS64-1.2.15" && 7zz x -o"$HOME/Games/AS64-1.2.15" ~/Downloads/AS64.7z
 ```
 
-It must be exactly **1.2.10**: the build checks the files and stops on any other version.
+It must be exactly **1.2.15**: the build checks the files and stops on any other version.
 
 ## 3. Get the Steamworks SDK 1.65
 
@@ -133,21 +133,23 @@ Useful switches (environment variables):
 
 ## Troubleshooting
 
-- **"different file: …as64.exe"**: your AS64 is not 1.2.10, or your AS2 files are not the current Steam version.
+- **"different file: …as64.exe"**: your AS64 is not 1.2.15, or your AS2 files are not the current Steam version.
   Download them again.
 - **"no libsteam_api.dylib from the Mac Steam client"**: open Steam for Mac once and log in.
 - **No Steam features in game (offline)**: Steam must be running *before* you start `build/as64mac`.
 - **AS64 releases a new version**: as64mac is built for one exact `as64.exe`. A new release needs a new as64mac
   version; the translated game can't update itself. Online play needs the same AS64 version as the other players.
+  To move to a new as64mac version: unpack the new AS64 package into a new folder, point `AS64_PKG` in `local.env`
+  at it and run `sh build.sh` again; the links in `game/` are repointed to it (what the game wrote there stays).
 - **Low frame rate on battery**: macOS may throttle on battery; compare on the charger.
 
 ## How it works (short)
 
-- `tools/` is the x86-64 → C translator (`discover.py`, `ehinfo.py`, `memorder.py`, `lift.py`, `lift_all.py`).
+- `tools/` is the x86-64 → C translator (used for `as64.exe`, its ICU/vcomp DLLs and Miles) (`discover.py`, `ehinfo.py`, `memorder.py`, `lift.py`, `lift_all.py`).
   It decodes every function, keeps x86 floating-point rounding bit-exact (multiplayer stays in sync with Windows
   players), gives lock-free code x86 memory ordering on ARM, and handles C++ exceptions/SEH.
 - `runtime/` is the Windows API on macOS: kernel32, user32 (SDL2), D3D11 → Metal (`d3d11.m`, `dxbc_msl.c`), Steam
-  (`steam.cpp`), Miles sound, Winsock, DirectWrite, WIC and more.
+  (`steam.cpp`), waveOut (Core Audio) for Miles, Winsock, DirectWrite, WIC and more.
 - `d3dc/` is the `D3DCompile` helper. AS64 compiles HLSL at run time, so the vanilla 32-bit `d3dcompiler_47.dll` is
   translated too (by the 32-bit translator in `d3dc/lift/`) and runs as a separate helper process.
 

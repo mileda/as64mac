@@ -26,7 +26,7 @@ import capstone
 from capstone import x86
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pe import MODULES, ROOT, build_dir, load  # noqa: E402
+from pe import ALIASES, MODULES, ROOT, build_dir, load  # noqa: E402
 
 # Mnemonics that compiled 64-bit user code never contains (most are invalid in long mode anyway).
 JUNK = {"in", "out", "insb", "insw", "insd", "outsb", "outsw", "outsd", "retf", "iretd", "iretq", "hlt", "int1",
@@ -42,9 +42,9 @@ def main():
     ap.add_argument("module", nargs="?", default="as64", choices=MODULES)
     args = ap.parse_args()
     img = load(args.module)
-    t_lo, t_hi = img.section(".text")
+    t_lo, t_hi = img.code_span()  # one .text, or the Miles DLLs' several code sections (pe.py code_sections)
     text = img.read(t_lo, t_hi - t_lo)
-    in_text = lambda v: t_lo <= v < t_hi  # noqa: E731
+    in_text = img.in_code
 
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
     md.detail = True
@@ -70,7 +70,7 @@ def main():
             if (i.group(x86.X86_GRP_CALL) or i.group(x86.X86_GRP_JUMP)) and i.operands[0].type == x86.X86_OP_IMM \
                     and not in_text(i.operands[0].imm):
                 return False
-            if i.mnemonic in ("ret", "jmp", "int3") or (i.mnemonic == "int" and i.op_str == "0x29"):
+            if ALIASES.get(i.mnemonic, i.mnemonic) in ("ret", "jmp", "int3") or (i.mnemonic == "int" and i.op_str == "0x29"):
                 return True
             addr += i.size
         return True
@@ -100,10 +100,13 @@ def main():
     # Aligned qwords in data sections that point into .text: vtables and callback tables (no relocations to tell).
     data_ptrs = set()
     for name, lo, hi, s in img.sections:
-        if name in (".text", ".pdata", ".rsrc") or not s.SizeOfRawData:
+        if name in (".pdata", ".rsrc") or s.Characteristics & 0x20000000 or not s.SizeOfRawData:
             continue
         raw = img.read(lo, min(hi - lo, s.SizeOfRawData) & ~7)
         data_ptrs.update(v for v in struct.unpack_from(f"<{len(raw) // 8}Q", raw) if in_text(v))
+    # A DLL's DIR64 relocations name every stored address, aligned or not, in data or in code (mss64.dll keeps
+    # callbacks at +0xc in its provider records, 0x14a032090, and its MSSMIXER section has call tables among the code).
+    data_ptrs.update(v for v in (img.u64(r) for r in img.relocs) if in_text(v))
     weak = {v for v in data_ptrs - strong if plausible(v)}
 
     # Chained .pdata parts are not seeds: real ones are reached by jumps from their function, and some cover jump-table
@@ -157,7 +160,7 @@ def main():
             i = next(md.disasm(text[off:off + 16], addr, 1), None)
             if i is None:
                 return
-            m = i.mnemonic
+            m = ALIASES.get(i.mnemonic, i.mnemonic)  # lift.py ALIASES: `repz ret` ends the block like ret
             insns[addr] = (i.size, m, i.op_str)
             nxt = addr + i.size
             is_cj = i.group(x86.X86_GRP_CALL) or i.group(x86.X86_GRP_JUMP)

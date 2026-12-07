@@ -14,7 +14,9 @@
 // registers and jumps to the label of the target address.
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
+#include <pthread.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -483,14 +485,14 @@ static __attribute__((noreturn)) void unhandled(CPU *c, uint64_t rec, uint64_t c
         uint64_t ib = rd64(info + 24), cta = ib + rd32(rd64(info + 16) + 12), ct = ib + rd32(cta + 4);
         fprintf(stderr, "  C++ exception of type %s\n", (const char *)P(ib + rd32(ct + 4) + 16));
     }
-    if (code == 0x0bad0001 && rd32(rec + ER_NPARAMS) == 4 && rd64(info)) {
-        // AS64's fatal error (gem/core/eExceptionHandler.cpp RaiseAppError: {file, line, message, 0})
-        uint64_t e = rd64(info);
-        fprintf(stderr, "  AS64 error at %s:%d: %s\n", rd64(e) ? (const char *)P(rd64(e)) : "?", (int)rd64(e + 8),
-                rd64(e + 16) ? (const char *)P(rd64(e + 16)) : "?");
+    if (code == 0x0bad0001 && rd32(rec + ER_NPARAMS) == 4) {
+        // AS64's fatal error (gem/core/eExceptionHandler.cpp RaiseAppError): the parameters are file, line, message, 0
+        fprintf(stderr, "  AS64 error at %s:%d: %s\n", rd64(info) ? (const char *)P(rd64(info)) : "?", (int)rd64(info + 8),
+                rd64(info + 16) ? (const char *)P(rd64(info + 16)) : "?");
     }
     uint64_t ptrs[2] = {rec, ctx};
     unhandled_filter(c, P64(ptrs));
+    rt_crash_event(code, rd64(rec + ER_ADDRESS));  // what Windows Error Reporting logs as it ends the process
     rt_fatal(c, "unhandled exception");
     exit(4);
 }
@@ -654,6 +656,7 @@ static __attribute__((noreturn)) void hw_raise(CPU *c, uint32_t code, uint64_t g
             (unsigned long long)rd64(P64(rec) + ER_ADDRESS), (unsigned long long)p1);
     uint64_t ptrs[2] = {P64(rec), P64(ctx)};
     unhandled_filter(c, P64(ptrs));
+    rt_crash_event(code, rd64(P64(rec) + ER_ADDRESS));
     rt_fatal(c, "access violation");
     signal(sig, SIG_DFL);  // the system's crash report, from here (the faulting frames are below: lr is their pc)
     raise(sig);
@@ -678,16 +681,19 @@ static int by_host(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return x < y ? -1 : x > y;
 }
-static uint64_t guest_fn_at(uint64_t pc) {
-    if (!HOSTS) {
-        HOSTS = malloc(sizeof *HOSTS * (size_t)FN_COUNT);
-        for (int i = 0; i < FN_COUNT; i++) HOSTS[i].host = P64(FN_TABLE[i].fn), HOSTS[i].guest = FN_TABLE[i].addr;
-        qsort(HOSTS, (size_t)FN_COUNT, sizeof *HOSTS, by_host);
-        NHOSTS = FN_COUNT;
-        unsigned long size = 0;
-        uint8_t *text = getsectiondata(&_mh_execute_header, "__TEXT", "__text", &size);
-        TEXT_END = P64(text) + size;
-    }
+static void hosts_init(void) {
+    HOSTS = malloc(sizeof *HOSTS * (size_t)FN_COUNT);
+    for (int i = 0; i < FN_COUNT; i++) HOSTS[i].host = P64(FN_TABLE[i].fn), HOSTS[i].guest = FN_TABLE[i].addr;
+    qsort(HOSTS, (size_t)FN_COUNT, sizeof *HOSTS, by_host);
+    NHOSTS = FN_COUNT;
+    unsigned long size = 0;
+    uint8_t *text = getsectiondata(&_mh_execute_header, "__TEXT", "__text", &size);
+    TEXT_END = P64(text) + size;
+}
+// Also the stall sampler's (d3d11.m), from its own thread: the table is built once (pthread_once).
+uint64_t guest_fn_at(uint64_t pc) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, hosts_init);
     if (!NHOSTS || pc < HOSTS[0].host || pc >= TEXT_END) return 0;
     int lo = 0, hi = NHOSTS - 1;
     while (lo < hi) {
@@ -713,6 +719,19 @@ static __attribute__((noreturn)) void hw_fault(void) {
     uint64_t kind = ec == 0x20 || ec == 0x21 ? 8 : (esr >> 6) & 1;
     TRACE("signal %d at host pc %#llx (guest function %#llx), address %#llx\n", sig, (unsigned long long)pc,
           (unsigned long long)g, (unsigned long long)addr);
+    // A fault in this thread's guard below its stack (proc.c: STACK_GUARD under TEB StackLimit) is a stack overflow,
+    // EXCEPTION_STACK_OVERFLOW as on Windows. As Windows gives the handler the thread's stack guarantee (AS64 1.2.15
+    // asks 32 KB, ReserveCrashStack, and reports from a fresh thread), the guard's upper half becomes stack and the
+    // limit moves down; the lower half stays a guard, so a second overflow (Windows: the process ends) is fatal here.
+    uint64_t limit = rd64(c->gs_base + TEB_STACK_LIMIT);
+    if (addr < limit && addr >= limit - STACK_GUARD) {
+        static __thread int overflowed;
+        if (overflowed++) rt_fatal(c, "stack overflow again (the guarantee was used up)");
+        uint64_t nl = limit - STACK_GUARD / 2;
+        if (mprotect((void *)(uintptr_t)nl, STACK_GUARD / 2, PROT_READ | PROT_WRITE)) rt_fatal(c, "stack overflow: mprotect");
+        wr64(c->gs_base + TEB_STACK_LIMIT, nl);
+        hw_raise(c, 0xc00000fdu, g, 0, 2, kind, addr, sig);
+    }
     hw_raise(c, 0xc0000005u, g, 0, 2, kind, addr, sig);
 }
 static void hw_signal(int sig, siginfo_t *si, void *uc_) {

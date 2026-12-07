@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build as64mac from your own game files: lift as64.exe (AS64 1.2.10), its ICU/vcomp DLLs and the vanilla
+# Build as64mac from your own game files: lift as64.exe (AS64 1.2.15), its ICU/vcomp DLLs and the vanilla
 # d3dcompiler_47.dll to C, compile them for Apple Silicon with the profile in pgo/ (PGO + ThinLTO), and link
 # build/as64mac. Settings come from local.env (copy local.env.example). See README.md.
 #   sh build.sh            the whole build (a few minutes)
@@ -35,14 +35,23 @@ while read -r sum where file; do
     got=$(shasum -a 256 "$d/$file" 2>/dev/null | cut -d' ' -f1)
     [ "$got" = "$sum" ] || { echo "  different file: $d/$file"; bad=1; }
 done <<EOF
-0796cad9720289909323ed82309e88c285f537ee50715353cc8578d599c35646 as64 as64.exe
-204c91c45c9dcc6505d08753007e6b08fb738930b60563a6b117b4e4863a3793 as64 as64.pdb
+ba42b274c65fcab67a3509eef9523db3e5c24f1fd3a5bb8e3e14460179df26a7 as64 as64.exe
+5a8aa85945b591ebd8b03d485cc32526904fb447fd626325fae035c9a688c31c as64 as64.pdb
 c32696ca01b35c1b26a9146f3fd7544abbbec9586a6ef30765e618ed9c0f486d as64 icuuc77.dll
 9c3773bbe7ddafdf7aaa0ac2d40d310e043f144028bef3a22ea2da3a8bcf4cc4 as64 icuin77.dll
 95d4ce4a6802d1e18b5e0e1722cc30ea72ca7e033f83828f05c0b7b993fe7cbf as64 vcomp140.dll
+260e127610beb8492371d4707a1302eb0dde53418bca05beadd459e0d3625a51 as64 mss64.dll
+d843052475159aa0f4343e35b8607c58b3f8d371031c48fd818bbb6f5db9b1ca as64 mss/binkawin64.asi
+f8a65be40bb3c8d9d91889280027008a0cc21a0f75fc8b52946af2f76040c00d as64 mss/mss64dolby.flt
+d1d8be9d7723b39b11d12bc613f6afba51af82d6195677eda1c84cb8c1ad75a9 as64 mss/mss64ds3d.flt
+955c7cb66bbeddfabec2ff27901328fa7edddf6a2e5ab64b5b68e57e6a106c2f as64 mss/mss64dsp.flt
+0fdb47d69128bcabec130a1ea5da99da2995c7431d1de33f2ea6e4d4619c8f23 as64 mss/mss64eax.flt
+1c2d952166f301e08ac1c6ffd8aacfca3da20daf0eae7d32eca131cbfa182c20 as64 mss/mss64mp3.asi
+7a5c79e1b4a03febf49f4c5ba3463066b74c6084d5d721deacd21b55dbf9b63d as64 mss/mss64ogg.asi
+da11052a8e7ed95a892331d0d8cb02292c27079f4fb8b4fb61185ed66ff5f125 as64 mss/mss64srs.flt
 61dd8e1f6f0cc0c14e57371843c086674b3b7ca5db05381bb42e026c3fdd8686 as2 d3dcompiler_47.dll
 EOF
-[ $bad = 0 ] || die "these are not AS64 1.2.10 / the current Steam AS2 files (README: Requirements)"
+[ $bad = 0 ] || die "these are not AS64 1.2.15 / the current Steam AS2 files (README: Requirements)"
 echo "ok"
 [ "$1" = check ] && exit 0
 
@@ -74,7 +83,7 @@ step $PY -I tools/steam_gen.py
 say "symbols (as64.pdb)"
 step $PY -I tools/pdb.py game/as64.pdb build/syms.tsv
 
-MODS="as64 icuuc77 icuin77 vcomp140"
+. tools/mods.sh
 for m in $MODS; do
     say "analysing $m"
     step $PY -I tools/discover.py $m

@@ -1,5 +1,6 @@
 // KERNEL32 (x64): process startup, environment, code pages and locale, virtual memory, modules and dynamic loading.
 // Ported from ~/mow4mac/runtime/kernel32_mow.c and kernel32.c; x64 structure layouts noted where they differ.
+#include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,11 @@ HOST(kernel32, GetStartupInfoW) {  // STARTUPINFOW is 104 bytes on x64
     wr32(ARG(0), 104);
 }
 
+HOST(kernel32, GetStartupInfoA) {  // STARTUPINFOA: the same 104 bytes (the Miles providers' old CRT, _ioinit)
+    memset(ARG_PTR(0), 0, 104);
+    wr32(ARG(0), 104);
+}
+HOST(kernel32, SetHandleCount) { ret_i32(c, (uint32_t)ARG(0)); }  // a no-op since Win32: returns the count asked for
 // The environment is the host's (as mow4mac): UTF-16 "NAME=value\0...\0\0", ASCII entries only.
 extern char **environ;
 HOST(kernel32, GetEnvironmentStringsW) {
@@ -56,6 +62,20 @@ HOST(kernel32, GetEnvironmentStringsW) {
     ret_i64(c, (uint64_t)(uintptr_t)b);
 }
 HOST(kernel32, FreeEnvironmentStringsW) { free(ARG_PTR(0)); ret_i32(c, 1); }
+HOST(kernel32, GetEnvironmentStrings) {  // the ANSI block, the same ASCII entries as GetEnvironmentStringsW
+    size_t total = 1;
+    for (char **e = environ; *e; e++) total += strlen(*e) + 1;
+    char *b = malloc(total), *p = b;
+    for (char **e = environ; *e; e++) {
+        int ascii = 1;
+        for (const char *s = *e; *s; s++) ascii &= (unsigned char)*s < 128;
+        if (!ascii) continue;
+        p = stpcpy(p, *e) + 1;
+    }
+    *p = 0;
+    ret_i64(c, (uint64_t)(uintptr_t)b);
+}
+HOST(kernel32, FreeEnvironmentStringsA) { free(ARG_PTR(0)); ret_i32(c, 1); }
 HOST(kernel32, GetEnvironmentVariableA) {  // (name, buffer, size) -> length, or the size needed with the NUL
     const char *v = getenv(ARG_STR(0));
     if (!v) return set_last_error(c, ERROR_ENVVAR_NOT_FOUND), ret_i32(c, 0);
@@ -129,6 +149,142 @@ HOST(kernel32, GetCurrentProcessorNumber) {  // the core this thread runs on now
 uint64_t k32_unhandled_filter;  // SetUnhandledExceptionFilter: called by the exception dispatcher (seh.c)
 HOST(kernel32, SetUnhandledExceptionFilter) {
     ret_i64(c, __atomic_exchange_n(&k32_unhandled_filter, ARG(0), __ATOMIC_ACQ_REL));
+}
+
+// SetThreadStackGuarantee(&bytes): AS64 1.2.15 (ReserveCrashStack) asks 32 KB on its long-lived threads so a stack
+// overflow can still be reported. *bytes gets the previous guarantee. On an overflow seh.c hw_fault raises
+// EXCEPTION_STACK_OVERFLOW and frees the guard's upper half (STACK_GUARD / 2 = 32 KB) for the handler.
+// shortcut: that room is 32 KB whatever was asked; upgrade if a thread asks more (none does: AS64 asks 32 KB).
+static __thread uint32_t stack_guarantee;
+HOST(kernel32, SetThreadStackGuarantee) {
+    uint32_t want = rd32(ARG(0));
+    wr32(ARG(0), stack_guarantee);
+    if (want > stack_guarantee) stack_guarantee = want;  // Windows never lowers it
+    ret_i32(c, 1);
+}
+// SetConsoleCtrlHandler(handler, add): the static CRT's signal() for SIGINT/SIGBREAK (AS64 only sets SIGABRT). The
+// process has no console, as a Windows GUI exe without one: no Ctrl+C / close events ever come, so nothing to keep.
+HOST(kernel32, SetConsoleCtrlHandler) { ret_i32(c, 1); }
+
+// wevtapi.dll (AS64 1.2.15 Diagnostics::WindowsEventsSince): at start the previous-run notice adds Windows' record of
+// how the exe ended, the Application log's "Application Error" events (1000) since the run began:
+// EvtQuery(NULL, L"Application", L"*[System[Provider[@Name='Application Error' or @Name='Application Hang'] and
+// TimeCreated[@SystemTime>='Y-M-DTh:m:s.000Z']]]", flags), EvtNext, EvtRender(EvtRenderEventXml), EvtClose. The
+// game reads the Provider Name, TimeCreated SystemTime and the <Data> values: [0] app, [3] module, [6] code, [7] offset.
+// The events here: rt.c rt_crash_event's (an exception no handler took, __fastfail: the code, module and offset in
+// guest terms, as WER logs them) and macOS's crash reports of this program (~/Library/Logs/DiagnosticReports/
+// as64mac*.ips: a crash the runtime never saw, e.g. on a Metal thread) rendered as an event without its exception
+// data (the game says "a crash at <time>"); a report within 10 s after a runtime event is that same crash.
+// shortcut: "Application Hang" (a window closed while not responding) has no macOS counterpart logged; none is given.
+enum { EVT_QUERY = 0x51455645, EVT_EVENT = 0x56455645, EVT_MAX = 64 };
+typedef struct { uint32_t tag; uint64_t ft; uint32_t code; char mod[64]; uint64_t off; int full; } EvtEvent;
+typedef struct { uint32_t tag; int n, next; EvtEvent ev[EVT_MAX]; } EvtQueryObj;
+static uint64_t ft_of(struct tm *t, long gmtoff) { return ((uint64_t)(timegm(t) - gmtoff) + 11644473600ull) * 10000000; }
+static void evt_add(EvtQueryObj *q, EvtEvent e) {
+    if (q->n < EVT_MAX) e.tag = EVT_EVENT, q->ev[q->n++] = e;
+}
+static void evt_runtime(EvtQueryObj *q, uint64_t since) {
+    FILE *f = fopen(rt_crash_event_path(), "r");
+    char line[256];
+    while (f && fgets(line, sizeof line, f)) {
+        EvtEvent e = {.full = 1};
+        unsigned long long ft, off;
+        if (sscanf(line, "%llu\t%x\t%63s\t%llx", &ft, &e.code, e.mod, &off) == 4 && ft >= since) e.ft = ft, e.off = off, evt_add(q, e);
+    }
+    if (f) fclose(f);
+}
+static void evt_reports(EvtQueryObj *q, uint64_t since) {
+    char dir[1024], path[1300], head[1024];
+    snprintf(dir, sizeof dir, "%s/Library/Logs/DiagnosticReports", getenv("HOME") ? getenv("HOME") : "/");
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    int runtime_n = q->n;
+    while (d && (de = readdir(d))) {
+        size_t l = strlen(de->d_name);
+        if (strncmp(de->d_name, "as64mac", 7) || l < 4 || strcmp(de->d_name + l - 4, ".ips")) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        char *ok = fgets(head, sizeof head, f);  // line 1: {"app_name":..,"timestamp":"2026-12-03 23:55:44.00 +0100",..}
+        fclose(f);
+        const char *ts = ok ? strstr(head, "\"timestamp\":\"") : NULL;
+        struct tm t = {0};
+        int hh, mm;
+        char sign;
+        if (!ts || sscanf(ts + 13, "%d-%d-%d %d:%d:%d.%*d %c%2d%2d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min,
+                          &t.tm_sec, &sign, &hh, &mm) != 9) continue;
+        t.tm_year -= 1900, t.tm_mon -= 1;
+        uint64_t ft = ft_of(&t, (sign == '-' ? -1 : 1) * (hh * 3600L + mm * 60L));
+        int same = 0;
+        for (int i = 0; i < runtime_n; i++) same |= ft >= q->ev[i].ft && ft - q->ev[i].ft < 10 * 10000000ull;
+        if (ft >= since && !same) evt_add(q, (EvtEvent){.ft = ft});
+    }
+    if (d) closedir(d);
+}
+HOST(wevtapi, EvtQuery) {  // (session, path, query, flags) -> EVT_HANDLE
+    char ch[64] = "", qs[512] = "";
+    for (int i = 0; ARG(1) && i < 63 && rd16(ARG(1) + 2 * (uint64_t)i); i++) ch[i] = (char)rd16(ARG(1) + 2 * (uint64_t)i);
+    for (int i = 0; ARG(2) && i < 511 && rd16(ARG(2) + 2 * (uint64_t)i); i++) qs[i] = (char)rd16(ARG(2) + 2 * (uint64_t)i);
+    const char *at = strstr(qs, "@SystemTime>='");
+    struct tm t = {0};
+    if (ARG(0) || strcasecmp(ch, "Application") || !strstr(qs, "Application Error") || !at ||
+        sscanf(at + 14, "%d-%d-%dT%d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) != 6) {
+        fprintf(stderr, "unimplemented import wevtapi.dll!EvtQuery(session %#llx, \"%s\", \"%.200s\")\n", (unsigned long long)ARG(0), ch, qs);
+        exit(9);  // only AS64's one query is understood
+    }
+    t.tm_year -= 1900, t.tm_mon -= 1;
+    EvtQueryObj *q = calloc(1, sizeof *q);
+    q->tag = EVT_QUERY;
+    uint64_t since = ft_of(&t, 0);
+    evt_runtime(q, since);
+    evt_reports(q, since);
+    ret_i64(c, (uint64_t)(uintptr_t)q);
+}
+HOST(wevtapi, EvtNext) {  // (results, count, EVT_HANDLE *events, timeout, flags, &returned) -> BOOL
+    EvtQueryObj *q = ARG_PTR(0);
+    if (!q || q->tag != EVT_QUERY) return set_last_error(c, 6 /* ERROR_INVALID_HANDLE */), ret_i32(c, 0);
+    uint32_t n = 0;
+    for (; n < (uint32_t)ARG(1) && q->next < q->n; n++, q->next++) {
+        EvtEvent *e = malloc(sizeof *e);
+        *e = q->ev[q->next];
+        wr64(ARG(2) + 8 * (uint64_t)n, (uint64_t)(uintptr_t)e);
+    }
+    wr32(ARG(5), n);
+    if (!n) return set_last_error(c, 259 /* ERROR_NO_MORE_ITEMS */), ret_i32(c, 0);
+    ret_i32(c, 1);
+}
+HOST(wevtapi, EvtRender) {  // (context, event, EvtRenderEventXml = 1, buffer bytes, buffer, &used bytes, &property count)
+    EvtEvent *e = ARG_PTR(1);
+    if (!e || e->tag != EVT_EVENT || ARG(2) != 1) {
+        fprintf(stderr, "unimplemented import wevtapi.dll!EvtRender(flags %llu)\n", (unsigned long long)ARG(2));
+        exit(9);
+    }
+    time_t secs = (time_t)(e->ft / 10000000 - 11644473600ull);
+    struct tm t;
+    gmtime_r(&secs, &t);
+    char data[512] = "", xml[1024];
+    if (e->full)
+        snprintf(data, sizeof data, "<Data>as64.exe</Data><Data>0.0.0.0</Data><Data>00000000</Data><Data>%s</Data>"
+                 "<Data>0.0.0.0</Data><Data>00000000</Data><Data>%08x</Data><Data>0x%016llx</Data><Data>%x</Data>",
+                 e->mod, e->code, (unsigned long long)e->off, (unsigned)getpid());
+    else
+        snprintf(data, sizeof data, "<Data>as64.exe</Data>");
+    int len = snprintf(xml, sizeof xml, "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+                       "<Provider Name='Application Error'/><EventID>1000</EventID><Level>2</Level>"
+                       "<TimeCreated SystemTime='%04d-%02d-%02dT%02d:%02d:%02d.%07lluZ'/><Channel>Application</Channel>"
+                       "</System><EventData>%s</EventData></Event>", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
+                       t.tm_min, t.tm_sec, (unsigned long long)(e->ft % 10000000), data);
+    uint32_t need = 2 * ((uint32_t)len + 1);
+    wr32(ARG(5), need);
+    if (ARG(6)) wr32(ARG(6), 0);
+    if ((uint32_t)ARG(3) < need || !ARG(4)) return set_last_error(c, ERROR_INSUFFICIENT_BUFFER), ret_i32(c, 0);
+    utf8_to_utf16(xml, ARG(4), (uint32_t)ARG(3) / 2);
+    ret_i32(c, 1);
+}
+HOST(wevtapi, EvtClose) {  // a query or an event handle
+    uint32_t *o = ARG_PTR(0);
+    if (o && (*o == EVT_QUERY || *o == EVT_EVENT)) *o = 0, free(o);
+    ret_i32(c, 1);
 }
 
 // SYSTEM_INFO (x64, 48 bytes): AMD64, 4 KB pages, 64 KB granularity, the host's processor count (at most 64).
@@ -246,6 +402,43 @@ HOST(kernel32, GetLogicalProcessorInformationEx) {
     wr32(len, need);
     if (!ARG(1) || have < need) return set_last_error(c, ERROR_INSUFFICIENT_BUFFER), ret_i32(c, 0);
     lpi_list(ARG_PTR(1), rel, (int)n);
+    ret_i32(c, 1);
+}
+
+// GetLogicalProcessorInformation(buffer, &length): the same processors as the Ex form's RelationAll, in the old 32-byte
+// SYSTEM_LOGICAL_PROCESSOR_INFORMATION {ProcessorMask @0, Relationship @8, union @16: core Flags, NUMA NodeNumber,
+// CACHE_DESCRIPTOR {Level, Associativity, LineSize u16, Size u32, Type u32}}; groups have no entry here.
+// Miles (mss64) reads the core and package masks from it for its mixer threads (else a cpuid topology guess).
+HOST(kernel32, GetLogicalProcessorInformation) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    n = n < 1 ? 1 : n > 64 ? 64 : n;
+    uint32_t exn = lpi_list(NULL, REL_ALL, (int)n), need = 0;
+    uint8_t *ex = malloc(exn), *out = NULL;
+    lpi_list(ex, REL_ALL, (int)n);
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t o = 0;
+        for (uint32_t i = 0; i < exn; i += rd32((uint64_t)(uintptr_t)(ex + i + 4))) {
+            uint8_t *e = ex + i, *d = out ? out + o : NULL;
+            uint32_t rel = rd32((uint64_t)(uintptr_t)e);
+            if (rel == REL_GROUP) continue;
+            if (d) {
+                memset(d, 0, 32);
+                memcpy(d, e + (rel == REL_CACHE ? 40 : 32), 8), memcpy(d + 8, &rel, 4);
+                if (rel == REL_CORE) d[16] = 0;                // Flags: no SMT
+                if (rel == REL_CACHE) memcpy(d + 16, e + 8, 12);  // Level, Associativity, LineSize, CacheSize, Type
+            }
+            o += 32;
+        }
+        if (!out) need = o, out = calloc(1, need ? need : 1);
+    }
+    free(ex);
+    uint64_t len = ARG(1);
+    if (!len) return free(out), set_last_error(c, ERROR_INVALID_PARAMETER), ret_i32(c, 0);
+    uint32_t have = rd32(len);
+    wr32(len, need);
+    if (!ARG(0) || have < need) return free(out), set_last_error(c, ERROR_INSUFFICIENT_BUFFER), ret_i32(c, 0);
+    memcpy(ARG_PTR(0), out, need);
+    free(out);
     ret_i32(c, 1);
 }
 
@@ -549,7 +742,7 @@ HOST(kernel32, ReadProcessMemory) {
 #define HLE_MODULES_LO 0x7ff000000000ull
 static const char *const HLE_DLLS[] = {
     "kernel32.dll", "user32.dll", "gdi32.dll", "shell32.dll", "ole32.dll", "advapi32.dll", "ws2_32.dll",
-    "kernelbase.dll", "ntdll.dll", "bcrypt.dll", "dbghelp.dll", "psapi.dll",  // dbghelp: StackWalk64 & co. (dbghelp.c, TODO 30); psapi: GetProcessMemoryInfo (mimalloc)
+    "kernelbase.dll", "ntdll.dll", "bcrypt.dll", "dbghelp.dll", "psapi.dll", "dsound.dll",  // dsound: the speaker query (winmm.c); dbghelp: StackWalk64 & co. (dbghelp.c, TODO 30); psapi: GetProcessMemoryInfo (mimalloc)
 };
 enum { NHLE_DLLS = sizeof HLE_DLLS / sizeof *HLE_DLLS };
 static int is_exe_name(const char *n) { return !strcasecmp(n, "as64.exe") || !strcasecmp(n, "as64"); }

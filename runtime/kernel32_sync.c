@@ -368,3 +368,10 @@ HOST_IN(synch, "api-ms-win-core-synch-l1-2-0.dll", WaitOnAddress, "WaitOnAddress
 HOST_IN(synch, "api-ms-win-core-synch-l1-2-0.dll", WakeByAddressAll, "WakeByAddressAll") {  // (address)
     os_sync_wake_by_address_all((void *)(uintptr_t)(ARG(0) & ~3ull), 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
 }
+// AS64 1.2.13 (worker threads wake one another only when needed). Wakes one waiter of the word.
+// shortcut: two addresses in one aligned word share waiters, so the one woken may be the other address's (it returns
+// TRUE, compares and sleeps again) and this address's waiter then wakes at its slice end (16 ms); upgrade if a
+// profile shows sub-word atomics waited on (the STL's atomic wait uses whole 4/8-byte counters).
+HOST_IN(synch, "api-ms-win-core-synch-l1-2-0.dll", WakeByAddressSingle, "WakeByAddressSingle") {  // (address)
+    os_sync_wake_by_address_any((void *)(uintptr_t)(ARG(0) & ~3ull), 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+}

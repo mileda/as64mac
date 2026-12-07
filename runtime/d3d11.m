@@ -1370,6 +1370,97 @@ static id<MTLTexture> resolved(G ctx, id<MTLTexture> bb) {
     return r;
 }
 int pt_presents(void) { return PRESENTS; }
+// ---- stall sampler: where the game is when it has not presented for STALL_AT s (two 0.6-0.7 s freezes in the
+// 2026-12-07 match had no explanation in any log). A thread started at the first Present wakes every 50 ms; during a
+// gap it suspends each thread of the process in turn, walks its frame-pointer chain and maps the host return
+// addresses to lifted functions (seh.c guest_fn_at). When the gap ends, every thread with lifted frames is printed:
+// its distinct guest stacks (innermost first, at most 12 functions) and how many samples each had. Names: build/syms.tsv.
+__attribute__((weak)) uint64_t guest_fn_at(uint64_t pc) { (void)pc; return 0; }  // seh.c's (tests without it: none)
+enum { STALL_SAMPLES = 16, STALL_DEPTH = 12, STALL_THREADS = 96 };
+#define STALL_AT 0.3
+static _Atomic double STALL_PRESENT_END;  // when the last Present returned
+typedef struct { uint64_t tid; int n; uint64_t fn[STALL_DEPTH]; } StallStack;
+// t suspended: no allocation and no lock here (its stack bounds were read before it was suspended)
+static int stall_walk(thread_act_t t, uint64_t bottom, uint64_t top, uint64_t *out) {
+    arm_thread_state64_t st;
+    mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(t, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) != KERN_SUCCESS) return 0;
+    uint64_t fp = __darwin_arm_thread_state64_get_fp(st), pc = __darwin_arm_thread_state64_get_pc(st);
+    // a leaf (a syscall wrapper) keeps its caller's return address in lr only, not in a frame
+    uint64_t lr = (uint64_t)(uintptr_t)__darwin_arm_thread_state64_get_lr_fptr(st) & 0x0000ffffffffffffull;
+    int n = 0;
+    uint64_t g = guest_fn_at(pc & 0x0000ffffffffffffull);
+    if (g) out[n++] = g;
+    // return addresses are looked up one byte back: a call that ends its function (noreturn) returns to the next one
+    if ((g = guest_fn_at(lr - 1)) && (!n || out[n - 1] != g)) out[n++] = g;
+    for (int k = 0; k < 4096 && n < STALL_DEPTH; k++) {
+        if (k && (g = guest_fn_at(pc - 1)) && (!n || out[n - 1] != g)) out[n++] = g;
+        if (fp < bottom || fp + 16 > top || fp & 7) break;
+        uint64_t next = *(uint64_t *)(uintptr_t)fp;
+        pc = *(uint64_t *)(uintptr_t)(fp + 8) & 0x0000ffffffffffffull;  // lr, pointer-auth bits stripped
+        if (next <= fp) break;
+        fp = next;
+    }
+    return n;
+}
+static void *stall_watch(void *arg) {
+    (void)arg;
+    static StallStack seen[STALL_THREADS * 4];
+    static int count[STALL_THREADS * 4];
+    int nseen = 0, samples = 0;
+    double began = 0;
+    thread_act_t self = mach_thread_self();
+    guest_fn_at(0);  // builds seh.c's table here, before any thread is suspended
+    for (;;) {
+        usleep(50000);
+        double now = CACurrentMediaTime(), gap = now - STALL_PRESENT_END;
+        if (gap < STALL_AT) {
+            if (samples) {
+                fprintf(stderr, "[stall] no Present for %.2f s (up %.2f), %d samples every 50 ms; guest stacks, innermost first:\n",
+                        now - began, began, samples);
+                for (int i = 0; i < nseen; i++) {
+                    fprintf(stderr, "[stall]   thread %llu x%d:", (unsigned long long)seen[i].tid, count[i]);
+                    for (int k = 0; k < seen[i].n; k++) fprintf(stderr, " %#llx", (unsigned long long)seen[i].fn[k]);
+                    fprintf(stderr, "\n");
+                }
+            }
+            samples = nseen = 0;
+            continue;
+        }
+        if (samples >= STALL_SAMPLES) continue;
+        if (!samples) began = STALL_PRESENT_END;
+        samples++;
+        thread_act_array_t list;
+        mach_msg_type_number_t nt;
+        if (task_threads(mach_task_self(), &list, &nt) != KERN_SUCCESS) continue;
+        for (mach_msg_type_number_t i = 0; i < nt; i++) {
+            StallStack s = {0};
+            pthread_t pt = i < STALL_THREADS && list[i] != self ? pthread_from_mach_thread_np(list[i]) : NULL;
+            if (pt) {
+                uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(pt), bottom = top - pthread_get_stacksize_np(pt);
+                pthread_threadid_np(pt, &s.tid);
+                if (thread_suspend(list[i]) == KERN_SUCCESS) {
+                    s.n = stall_walk(list[i], bottom, top, s.fn);
+                    thread_resume(list[i]);
+                }
+            }
+            if (s.n) {
+                int j = 0;
+                while (j < nseen && !(seen[j].tid == s.tid && seen[j].n == s.n && !memcmp(seen[j].fn, s.fn, sizeof s.fn))) j++;
+                if (j == nseen && nseen < (int)(sizeof seen / sizeof *seen)) seen[nseen] = s, count[nseen++] = 0;
+                if (j < nseen) count[j]++;
+            }
+            mach_port_deallocate(mach_task_self(), list[i]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)list, nt * sizeof *list);
+    }
+    return NULL;
+}
+static void stall_watch_start(void) {
+    pthread_t t;
+    if (!pthread_create(&t, NULL, stall_watch, NULL)) pthread_detach(t);
+}
+
 // A minimized swap chain window (USER32_MINIMIZED, user32.c) and a covered one (SC_HIDDEN) are paced at 30 Hz below.
 COM_METHOD(d3d11, IDXGISwapChain, Present) {  // (this, sync interval, flags)
     PRESENTS++;
@@ -1387,11 +1478,11 @@ COM_METHOD(d3d11, IDXGISwapChain, Present) {  // (this, sync interval, flags)
     double pt0 = CACurrentMediaTime(), pt_res = 0, pt_draw = 0;
     if (prev_end && pt0 - prev_end > 1.0) fprintf(stderr, "[d3d11] stall: %.1f s since the last Present returned (game did not present), up %.2f\n", pt0 - prev_end, pt0);
     // The game's own multiplayer quality drop (mp_quantjob.cpp ReduceVideoQuality, docs/TODO.md 93) only shows a chat
-    // notice: log when its two first steps change. FrameCopied<int32> live value at +0x10 (build/syms.tsv, AS64 1.2.10).
+    // notice: log when its two first steps change. FrameCopied<int32> live value at +0x10 (build/syms.tsv, AS64 1.2.15).
     static int32_t q_light = -1, q_water = -1;
-    int mapped = rt_image_base(0x141347640ull) == 0x140000000ull;  // not in a test without as64.exe
-    int32_t ql = mapped ? *(volatile int32_t *)(uintptr_t)(0x141347640ull + 0x10) : -1;
-    int32_t qw = mapped ? *(volatile int32_t *)(uintptr_t)(0x14134e358ull + 0x10) : -1;
+    int mapped = rt_image_base(0x14137c8b0ull) == 0x140000000ull;  // not in a test without as64.exe
+    int32_t ql = mapped ? *(volatile int32_t *)(uintptr_t)(0x14137c8b0ull + 0x10) : -1;
+    int32_t qw = mapped ? *(volatile int32_t *)(uintptr_t)(0x141383648ull + 0x10) : -1;
     if (mapped && (ql != q_light || qw != q_water) && q_light >= 0)
         fprintf(stderr, "[d3d11] quality changed: lighting %d -> %d, water %d -> %d at present %d (up %.2f)\n", q_light, ql, q_water, qw, PRESENTS, pt0);
     q_light = ql, q_water = qw;
@@ -1486,7 +1577,7 @@ COM_METHOD(d3d11, IDXGISwapChain, Present) {  // (this, sync interval, flags)
         static int bn, binit, b0 = 2400;
         if (!binit++) burst = getenv("AS64MAC_FRAME_BURST"), b0 = getenv("AS64MAC_FRAME_BURST_AT") ? atoi(getenv("AS64MAC_FRAME_BURST_AT")) : 2400;
         // AS64MAC_POKE32=<guest addr>=<value>: diagnostic only, writes a 32-bit value at present 600 (e.g. the r_overlap
-        // console variable, 0x141a13028 in 1.2.2, 0x141a1b1b8 in 1.2.7 (1.2.8, 1.2.10: not looked up), which registers lazily after startup.at runs; TODO 77).
+        // console variable, 0x141a13028 in 1.2.2, 0x141a1b1b8 in 1.2.7 (1.2.8, 1.2.10, 1.2.13: not looked up), which registers lazily after startup.at runs; TODO 77).
         static int pokes;
         if (pokes++ == 600) {
             const char *p = getenv("AS64MAC_POKE32");
@@ -1541,6 +1632,9 @@ COM_METHOD(d3d11, IDXGISwapChain, Present) {  // (this, sync interval, flags)
     }
     sweep_dead();
     prev_end = CACurrentMediaTime();
+    STALL_PRESENT_END = prev_end;
+    static pthread_once_t stall_once = PTHREAD_ONCE_INIT;
+    pthread_once(&stall_once, stall_watch_start);
     if (prev_end - pt0 > 0.5)
         fprintf(stderr, "[d3d11] stall: Present %d took %.2f s (resolve %.2f, drawable %.2f, rest %.2f); minimized %d hidden %d, up %.2f\n", PRESENTS,
                 prev_end - pt0, pt_res - pt0, pt_draw - pt_res, prev_end - pt_draw, USER32_MINIMIZED, pt_hidden, pt0);
@@ -2007,7 +2101,7 @@ COM_METHOD(d3d11, ID3D11DeviceContext, CopyResource) {  // (this, dst, src)
         static int n;
         if (n++ < 4) {
             fprintf(dbgf(), "p%d CopyResource video, stack code:", PRESENTS);
-            for (int i = 0, k = 0; i < 400 && k < 12; i++) { uint64_t v = rd64(c->rsp + 8 * (uint64_t)i); if (v >= 0x140001000ull && v < 0x14252f000ull) fprintf(dbgf(), " %#llx", (unsigned long long)v), k++; }
+            for (int i = 0, k = 0; i < 400 && k < 12; i++) { uint64_t v = rd64(c->rsp + 8 * (uint64_t)i); if (v >= 0x140001000ull && v < 0x142566000ull) fprintf(dbgf(), " %#llx", (unsigned long long)v), k++; }
             fprintf(dbgf(), "\n");
         }
     }

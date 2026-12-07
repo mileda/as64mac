@@ -178,7 +178,7 @@ static uint32_t lcmap(CPU *c, uint32_t fl, const uint16_t *src, int32_t n, uint6
     enum { LCMAP_LOWERCASE = 0x100, LCMAP_UPPERCASE = 0x200, LCMAP_SORTKEY = 0x400 };
     locale_t l = nls_locale();
     if (n < 0) n = (int32_t)wlen(src) + 1;
-    if (fl & LCMAP_SORTKEY) {  // shortcut (as mow4mac): bytes of the upper-cased string, big-endian, then a 0 -- not Windows' sort keys
+    if (fl & LCMAP_SORTKEY) {  // shortcut: bytes of the upper-cased string, big-endian, then a 0 (as mow4mac), not Windows' sort keys; upgrade if the game compares them
         uint32_t need = 2 * (uint32_t)n + 1;
         if (!dn) return need;
         if ((uint32_t)dn < need) return set_last_error(c, ERROR_INSUFFICIENT_BUFFER), 0;
@@ -206,7 +206,7 @@ HOST(kernel32, LCMapStringW) { ret_i32(c, lcmap(c, (uint32_t)ARG(1), ARG_PTR(2),
 // LCMapStringEx(locale name, flags, src, n, dst, dn, version info, reserved, sort handle)
 HOST(kernel32, LCMapStringEx) { ret_i32(c, lcmap(c, (uint32_t)ARG(1), ARG_PTR(2), (int32_t)ARG(3), ARG(4), (int32_t)ARG(5))); }
 // CompareStringW(lcid, flags, s1, n1, s2, n2) -> CSTR_LESS_THAN 1 / EQUAL 2 / GREATER 3
-// shortcut (as mow4mac): code unit order, NORM_IGNORECASE folds case; Windows' linguistic order differs for
+// shortcut: code unit order (as mow4mac), NORM_IGNORECASE folds case; Windows' linguistic order differs for
 // punctuation and accents. Upgrade if a sorted list in the game shows the difference.
 HOST(kernel32, CompareStringW) {
     const uint16_t *a = ARG_PTR(2), *b = ARG_PTR(4);
@@ -225,7 +225,7 @@ HOST(kernel32, CompareStringW) {
 
 // CompareStringOrdinal(s1, n1, s2, n2, ignore case) -> CSTR_LESS_THAN 1 / EQUAL 2 / GREATER 3, 0 on bad arguments.
 // Code-unit order; ignore case compares the upper-case forms (Windows: RtlUpcaseUnicodeChar, one code unit at a time).
-// Callers (AS64 1.2.10): Multiplayer::isPathUnder, eFilesService::eFileList::CheckPaths (shared match files).
+// Callers (AS64 1.2.15): Multiplayer::isPathUnder, eFilesService::eFileList::CheckPaths (shared match files).
 HOST(kernel32, CompareStringOrdinal) {
     const uint16_t *a = ARG_PTR(0), *b = ARG_PTR(2);
     int32_t na = (int32_t)ARG(1), nb = (int32_t)ARG(3);

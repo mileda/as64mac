@@ -159,6 +159,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < NDLLS; i++) rt_tls_module(DLLS[i].base, NULL);  // ICU: 8-byte blocks, no callbacks
     static CPU c;
     rt_thread_init(&c);
+    seh_thread_signal_stack();
     rt_import_alias = crt_alias;
     int slots = rt_bind_imports(EXE_BASE);
     for (int i = 0; i < NDLLS; i++) slots += rt_bind_imports(DLLS[i].base);

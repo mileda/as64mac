@@ -221,7 +221,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with open(OUT / "discover.pkl", "wb") as f:
         pickle.dump(dict(insns=insns, calls=sorted(call_targets), jump_tables=jump_tables, unresolved=unresolved,
-                         import_calls=import_calls, chained=sorted(chained)), f)
+                         import_calls=import_calls, chained=sorted(chained), exe=img.stamp()), f)
 
     tsz = t_hi - t_lo
     rest = tsz - covered - pad - tables_in_text

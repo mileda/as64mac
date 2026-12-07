@@ -105,8 +105,15 @@ HOST(seh_test, panic) { panics++; }
 HOST(seh_test, galloc) { ret_i64(c, P64(malloc(ARG(1)))); }  // Core::Memory::s_allocator slot 4: (this, size, 0)
 HOST(seh_test, gfree) { free((void *)(uintptr_t)ARG(1)); }   // slot 6: (this, pointer)
 #define CORE_ALLOCATOR 0x1420e7d48ull  // Core::Memory::s_allocator (the game's std::allocator goes through it)
+static uint64_t HOST_STACK_LO;  // set by the host stack overflow child: its stack's lowest address
+static int deep(int n) {  // a host frame per call, as lifted code keeps one per guest frame
+    volatile char buf[4096];
+    buf[0] = (char)n;
+    return deep(n + 1) + buf[0];
+}
 HOST(seh_test, uef) {  // the top-level filter: (EXCEPTION_POINTERS *)
     uint64_t rec = rd64(ARG(0));
+    if (HOST_STACK_LO && rd32(rec) == 0xc00000fdu) _exit(rd64(rec + 0x28) < HOST_STACK_LO ? 17 : 18);  // in the host guard
     printf("     top-level filter: code %#x, %u arguments, at %#llx (%#llx %#llx)\n", rd32(rec), rd32(rec + 0x18),
            (unsigned long long)rd64(rec + 0x10), (unsigned long long)rd64(rec + 0x20), (unsigned long long)rd64(rec + 0x28));
     fflush(stdout);
@@ -529,6 +536,30 @@ int main(int argc, char **argv) {
     waitpid(pid, &st, 0);
     CHECK("stack overflow in CanSend -> 0xC00000FD (fault address in the guard) -> top-level filter on the guarantee",
           WIFEXITED(st) ? WEXITSTATUS(st) : 100 + st, 15);
+
+    // the host stack ends first (A-Z 2026-12-07 K4; children): with the thread's signal stack the fault is handled
+    // there -> EXCEPTION_STACK_OVERFLOW at an address in the host stack's guard -> the top-level filter; without it
+    // (the counter-test, as before) the process dies by the signal, no filter
+    for (int alt = 1; alt >= 0; alt--) {
+        fflush(stdout);
+        pid = fork();
+        if (!pid) {
+            K("SetUnhandledExceptionFilter", N(rt_thunk("seh_test.dll", "uef")));
+            pthread_t t = pthread_self();
+            HOST_STACK_LO = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
+            if (alt) seh_thread_signal_stack();
+            deep(0);
+            _exit(1);
+        }
+        waitpid(pid, &st, 0);
+        if (alt)
+            CHECK("host stack overflow -> 0xC00000FD (address in the host guard) -> top-level filter, on the signal stack",
+                  WIFEXITED(st) ? WEXITSTATUS(st) : 100 + st, 17);
+        else {  // macOS ends it with SIGILL when the signal can't be delivered
+            printf("     counter-test child: %s %d\n", WIFSIGNALED(st) ? "signal" : "exit", WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
+            CHECK("  counter-test: without the signal stack the process dies by a signal, no filter", WIFSIGNALED(st), 1);
+        }
+    }
 
     // AS64's fatal error with no handler (a child): EXCEPTION_APP_ERROR 0x0BAD0001 raised as RaiseAppError does
     // (eExceptionHandler.cpp: parameters file, line, message, 0) -> the log names them

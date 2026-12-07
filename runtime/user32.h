@@ -16,3 +16,4 @@ void user32_thread_reset(int slot);           // a thread slot is free again (ke
 // user32_dc_unlock; NULL (not locked) for any other DC. Shown by the main thread after EndPaint / ReleaseDC.
 uint32_t *user32_dc_lock(uint64_t dc, int *w, int *h);
 void user32_dc_unlock(void);
+int user32_layout_load(const char *id);  // the active macOS keyboard layout, or TIS id `id` (self-test); main thread

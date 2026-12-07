@@ -13,3 +13,8 @@ void gdi_pasteboard_clear(void);                                             // 
 void mac_menu_install(void);  // the app menu's "MetalFX Upscaling" item (main thread, after SDL's video init)
 int mac_metalfx_wanted(void); // its state (any thread): 1 on (the default), 0 off; kept in the as64mac user defaults
 int mac_fps_wanted(void);    // the app menu's "FPS Counter" (any thread): 1 on (the default); user default AS64FPS
+// The active macOS keyboard layout (main thread; user32's VKs, docs/TODO.md 39). id NULL: the current one, else a TIS id
+// ("com.apple.keylayout.French"). plain/shifted: the character of each Mac virtual key code 0..127 without / with
+// Shift (0: none); lcid: Windows LCID of the layout's first language (0 unknown); iso: an ISO keyboard. 1 if read.
+int mac_kbd_layout(const char *id, uint16_t plain[128], uint16_t shifted[128], char *name, int n, uint32_t *lcid, int *iso);
+void mac_kbd_watch(void (*changed)(void));  // calls it (main thread) when the user picks another input source

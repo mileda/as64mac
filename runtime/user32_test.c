@@ -154,7 +154,8 @@ int main(void) {
     CHECK("PostQuitMessage: GetMessageW returns 0", U(GetMessageW, P64(msg), 0, 0, 0), 0);
     CHECK("  WM_QUIT, exit code", rd32(P64(msg) + 8) == 0x12 && rd64(P64(msg) + 16) == 3, 1);
 
-    // key maps (US layout)
+    // key maps (US layout; the machine's own may be another)
+    CHECK("user32_layout_load(US)", user32_layout_load("com.apple.keylayout.US"), 1);
     CHECK("MapVirtualKeyW('A', VK_TO_VSC)", U(MapVirtualKeyW, 'A', 0), 0x1E);
     CHECK("MapVirtualKeyW(0x1E, VSC_TO_VK)", U(MapVirtualKeyW, 0x1E, 1), 'A');
     CHECK("MapVirtualKeyW(0x36, VSC_TO_VK_EX) = VK_RSHIFT", U(MapVirtualKeyW, 0x36, 3), 0xA1);
@@ -168,6 +169,36 @@ int main(void) {
     char name[9];
     U(GetKeyboardLayoutNameA, P64(name));
     CHECK("GetKeyboardLayoutNameA", strcmp(name, "00000409"), 0);
+
+    // other layouts (docs/TODO.md 39): VKs follow the layout as Windows' do; scan codes stay where the key sits
+    static const struct { const char *id, *klid; int checks[6][2]; } LAYOUTS[] = {
+        {"French", "0000040C", {{0x10, 'A'}, {0x1E, 'Q'}, {0x2C, 'W'}, {0x27, 'M'}, {0x32, 0xBC}, {0x02, '1'}}},
+        {"German", "00000407", {{0x15, 'Z'}, {0x2C, 'Y'}, {0x35, 0xBD}, {0x1B, 0xBB}, {0x33, 0xBC}, {0x10, 'Q'}}},
+        {"Turkish-QWERTY-PC", "0000041F", {{0x17, 'I'}, {0x28, 0xDE}, {0x27, 0xBA}, {0x10, 'Q'}, {0x2B, 0xBC}, {0x35, 0xBE}}},
+        {"Turkish", "0001041F", {{0x10, 'F'}, {0x11, 'G'}, {0x13, 'I'}, {0x1E, 'U'}, {0x02, '1'}, {0x2C, 'J'}}},
+        {"Dvorak", "00010409", {{0x10, 0xDE}, {0x2C, 0xBA}, {0x13, 'P'}, {0x1F, 'O'}, {0x0C, 0xDB}, {0x35, 'Z'}}},
+        {"Russian", "00000419", {{0x10, 'Q'}, {0x1E, 'A'}, {0x2C, 'Z'}, {0x27, 0xBA}, {0x02, '1'}, {0x32, 'M'}}},
+    };
+    for (unsigned l = 0; l < sizeof LAYOUTS / sizeof *LAYOUTS; l++) {
+        char id[96], what[96];
+        snprintf(id, sizeof id, "com.apple.keylayout.%s", LAYOUTS[l].id);
+        snprintf(what, sizeof what, "%s: loaded", LAYOUTS[l].id);
+        CHECK(what, user32_layout_load(id), 1);
+        U(GetKeyboardLayoutNameA, P64(name));
+        snprintf(what, sizeof what, "%s: GetKeyboardLayoutNameA %s (got %s)", LAYOUTS[l].id, LAYOUTS[l].klid, name);
+        CHECK(what, strcmp(name, LAYOUTS[l].klid), 0);
+        for (int k = 0; k < 6; k++) {
+            int sc = LAYOUTS[l].checks[k][0], vk = LAYOUTS[l].checks[k][1];
+            if (!sc) continue;
+            snprintf(what, sizeof what, "%s: scan %#x -> VK %#x, back", LAYOUTS[l].id, sc, vk);
+            CHECK(what, U(MapVirtualKeyW, sc, 1) == (uint64_t)vk && U(MapVirtualKeyW, vk, 0) == (uint64_t)sc, 1);
+        }
+        int seen[256] = {0}, dup = 0;
+        for (int sc = 1; sc <= 0x58; sc++) { int v = (int)U(MapVirtualKeyW, sc, 1); if (v && v != 0x10 && v != 0x11 && v != 0x12 && seen[v]++) dup++, printf("     VK %#x again at scan %#x\n", v, sc); }
+        snprintf(what, sizeof what, "%s: no VK on two keys", LAYOUTS[l].id);
+        CHECK(what, dup, 0);
+    }
+    CHECK("user32_layout_load(US) again", user32_layout_load("com.apple.keylayout.US"), 1);
 
     // raw input: register, then a record's header and size as GetRawInputData gives them
     uint8_t rid[16] = {1, 0, 2, 0};  // usage page 1, usage 2 (mouse)

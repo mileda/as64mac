@@ -707,11 +707,40 @@ uint64_t guest_fn_at(uint64_t pc) {
 // returns (so the signal mask and alternate-stack state are the system's again); a fault on a thread with no guest CPU
 // (SDL, Metal, ...) or inside hw_fault before its dispatch goes to the previous handler.
 static struct sigaction OLD_SEGV, OLD_BUS;
-static __thread struct { uint64_t pc, addr, esr; int sig, busy; } HW;
+static __thread struct { uint64_t pc, addr, esr; int sig, busy, host_overflow; } HW;
+// Host stack overflow (A-Z 2026-12-07 K4): lifted code keeps a C frame on the host stack for each guest frame, so deep
+// guest recursion can end the host stack (8 MB main, 64 MB others) before the guest one. That fault can't be handled
+// on the stack it ended: each guest thread has a signal stack, the handler runs there and so does hw_fault (once the
+// handler has returned the region is free), which raises EXCEPTION_STACK_OVERFLOW as for the guest stack's guard.
+// shortcut: the guest frames below the fault keep their host frames (a guest handler that catches the overflow
+// resumes on the ended host stack, which faults again: fatal, as a second overflow on Windows); 1 MB is enough for
+// AS64's report filter (it reports from a new thread), upgrade if a filter needs more.
+enum { SIG_STACK = 1 << 20 };
+static __thread uint8_t *SIGSTK;
+static __thread uint64_t HOST_LO;  // the host stack's lowest address (its guard is below)
+void seh_thread_signal_stack(void) {
+    if (SIGSTK) return;
+    uint8_t *m = mmap(NULL, SIG_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    stack_t ss = {.ss_sp = m, .ss_size = SIG_STACK, .ss_flags = 0};
+    if (m == MAP_FAILED || sigaltstack(&ss, NULL)) {
+        if (m != MAP_FAILED) munmap(m, SIG_STACK);
+        fprintf(stderr, "[as64mac] no signal stack for this thread: a host stack overflow will end the process unreported\n");
+        return;
+    }
+    pthread_t t = pthread_self();
+    SIGSTK = m, HOST_LO = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
+}
+void seh_thread_signal_stack_free(void) {
+    if (!SIGSTK) return;
+    stack_t ss = {.ss_flags = SS_DISABLE};
+    sigaltstack(&ss, NULL);
+    munmap(SIGSTK, SIG_STACK);
+    SIGSTK = NULL;
+}
 static __attribute__((noreturn)) void hw_fault(void) {
     CPU *c = rt_thread_cpu;
     uint64_t pc = HW.pc, addr = HW.addr, esr = HW.esr;
-    int sig = HW.sig;
+    int sig = HW.sig, host_overflow = HW.host_overflow;
     uint64_t g = guest_fn_at(pc);
     HW.busy = 0;
     // ExceptionInformation[0]: 0 read, 1 write, 8 execute (ESR: instruction abort EC 0x20/0x21, data abort WnR bit 6)
@@ -723,6 +752,11 @@ static __attribute__((noreturn)) void hw_fault(void) {
     // EXCEPTION_STACK_OVERFLOW as on Windows. As Windows gives the handler the thread's stack guarantee (AS64 1.2.15
     // asks 32 KB, ReserveCrashStack, and reports from a fresh thread), the guard's upper half becomes stack and the
     // limit moves down; the lower half stays a guard, so a second overflow (Windows: the process ends) is fatal here.
+    if (host_overflow) {  // on the signal stack (hw_signal)
+        static __thread int host_overflowed;
+        if (host_overflowed++) rt_fatal(c, "host stack overflow again");
+        hw_raise(c, 0xc00000fdu, g, 0, 2, kind, addr, sig);
+    }
     uint64_t limit = rd64(c->gs_base + TEB_STACK_LIMIT);
     if (addr < limit && addr >= limit - STACK_GUARD) {
         static __thread int overflowed;
@@ -744,6 +778,12 @@ static void hw_signal(int sig, siginfo_t *si, void *uc_) {
     HW.pc = __darwin_arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
     HW.addr = (uint64_t)(uintptr_t)si->si_addr, HW.esr = uc->uc_mcontext->__es.__esr, HW.sig = sig, HW.busy = 1;
     uint64_t sp = (__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss) - 512) & ~15ull;
+    // the host stack's guard (or a frame reaching past it): no room below sp, hw_fault runs on the signal stack
+    HW.host_overflow = SIGSTK && HW.addr < HOST_LO && HW.addr >= HOST_LO - SIG_STACK;
+    if (HW.host_overflow) {
+        sp = ((uint64_t)(uintptr_t)SIGSTK + SIG_STACK - 64) & ~15ull;
+        uc->uc_onstack = 1;  // sigreturn keeps the thread marked on its signal stack: a later signal goes below hw_fault
+    }
     __darwin_arm_thread_state64_set_lr_fptr(uc->uc_mcontext->__ss, (void *)(uintptr_t)HW.pc);
     __darwin_arm_thread_state64_set_sp(uc->uc_mcontext->__ss, sp);
     __darwin_arm_thread_state64_set_pc_fptr(uc->uc_mcontext->__ss, (void *)hw_fault);
@@ -752,7 +792,7 @@ extern void (*rt_div_fault)(CPU *c, uint64_t addr);
 __attribute__((constructor)) static void hw_install(void) {
     rt_div_fault = seh_div_fault;
     struct sigaction sa = {0};
-    sa.sa_sigaction = hw_signal, sa.sa_flags = SA_SIGINFO;
+    sa.sa_sigaction = hw_signal, sa.sa_flags = SA_SIGINFO | SA_ONSTACK;  // threads without a signal stack: their own
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, &OLD_SEGV);
     sigaction(SIGBUS, &sa, &OLD_BUS);
@@ -763,7 +803,8 @@ HOST(kernel32, RtlCaptureContext) { capture(c, ARG(0), rd64(sp), sp + 8); }
 
 // RtlCaptureStackBackTrace(frames to skip, frames to capture, PVOID *trace, ULONG *hash) -> frames written (USHORT).
 // Frame 0 is the caller's return address; the walk is seh_walk_step's on this thread's own stack (host frames passed).
-// hash: the sum of the written addresses (as Windows). Callers (AS64 1.2.10): Core::Memory::Census::OnAlloc, NewPixels.
+// hash: the sum of the written addresses (as Windows). Callers (AS64 1.2.15): Core::Memory::Census::OnAlloc,
+// eSurface NewPixels (the 1.2.15 source's eSkeleton ModelDeaths::Record is AS2_DEV only, not in as64.exe).
 static int live_read(SehReader *r, uint64_t a, void *buf, uint32_t n) { (void)r; return rt_read_memory(a, buf, n); }
 HOST(kernel32, RtlCaptureStackBackTrace) {
     uint32_t skip = (uint32_t)ARG(0), want = (uint32_t)ARG(1);

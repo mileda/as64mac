@@ -252,14 +252,17 @@ int main(void) {
         CHECK("CreateBuffer (vertices)", M(dev, DEV_CreateBuffer, bd, sd, out), 0);
         uint64_t vb = rd64(out);
         // constant buffers of 32 and 16 constants; constant k = (k / 64, 0.5, 0, 1), 17 -> RGBA8 ff0080xx
-        float cbd[32][4];
-        for (int k = 0; k < 32; k++) cbd[k][0] = k == 17 ? 1 : k / 64.0f, cbd[k][1] = 0.5f, cbd[k][2] = 0, cbd[k][3] = 1;
+        float cbd[48][4];  // 48 for cb48 below: constant 33 = (0, 1, 0, 1) -> ff00ff00
+        for (int k = 0; k < 48; k++) cbd[k][0] = k == 17 ? 1 : k == 33 ? 0 : k / 64.0f, cbd[k][1] = k == 33 ? 1 : 0.5f, cbd[k][2] = 0, cbd[k][3] = 1;
         wr32(bd, 512), wr32(bd + 8, 4 /* CONSTANT */), wr64(sd, P64(cbd));
         CHECK("CreateBuffer (512-byte constants)", M(dev, DEV_CreateBuffer, bd, sd, out), 0);
         uint64_t cb32 = rd64(out);
         wr32(bd, 256);
         CHECK("CreateBuffer (256-byte constants)", M(dev, DEV_CreateBuffer, bd, sd, out), 0);
         uint64_t cb16 = rd64(out);
+        wr32(bd, 768);
+        CHECK("CreateBuffer (768-byte constants)", M(dev, DEV_CreateBuffer, bd, sd, out), 0);
+        uint64_t cb48 = rd64(out);
         uint64_t a = m + 10500;
         M(ctx, CTX_IASetInputLayout, il);
         wr64(a, vb), wr32(a + 8, 16), wr32(a + 12, 0);
@@ -291,13 +294,27 @@ int main(void) {
             CHECK(cases[k].what, px ? rd32(px) : 1, cases[k].want);
             M(ctx, CTX_Unmap, st, 0);
         }
+        // the same buffer at a new offset between two draws in one encoder: draw() sets only the offset (F5(2)); the
+        // second draw must read constant 16 + 17 = 33
+        wr64(a + 24, cb48), wr32(a + 32, 0), wr32(a + 36, 32);
+        M(ctx, CTX1_PSSetConstantBuffers1, 0, 1, a + 24, a + 32, a + 36);
+        M(ctx, CTX_ClearRenderTargetView, rtv, m + 4000);
+        M(ctx, CTX_Draw, 3, 0);
+        wr32(a + 32, 16);
+        M(ctx, CTX1_PSSetConstantBuffers1, 0, 1, a + 24, a + 32, a + 36);
+        M(ctx, CTX_Draw, 3, 0);
+        M(ctx, CTX_CopyResource, st, tex);
+        M(ctx, CTX_Map, st, 0, 1, 0, m + 1024);
+        px = rd64(m + 1024);
+        CHECK("  same buffer, offset 0 then 16 constants: the second draw reads constant 33", px ? rd32(px) : 1, 0xff00ff00u);
+        M(ctx, CTX_Unmap, st, 0);
         wr32(a + 32, 0), wr32(a + 36, 16), wr64(a + 24, cb32);
         M(ctx, CTX1_PSSetConstantBuffers1, 0, 1, a + 24, a + 32, a + 36);
         M(ctx, CTX1_PSGetConstantBuffers1, 0, 1, out, out2, out3);
         CHECK("PSGetConstantBuffers1 count (as set)", rd32(out3), 16);
         M0(rd64(out), RELEASE);
         M(ctx, CTX_PSSetConstantBuffers, 0, 1, m + 12000), M(ctx, CTX_IASetVertexBuffers, 0, 1, m + 12000, m + 12000, m + 12000);  // zeros
-        M0(cb32, RELEASE), M0(cb16, RELEASE), M0(vb, RELEASE), M0(il, RELEASE), M0(vs, RELEASE), M0(ps, RELEASE);
+        M0(cb32, RELEASE), M0(cb16, RELEASE), M0(cb48, RELEASE), M0(vb, RELEASE), M0(il, RELEASE), M0(vs, RELEASE), M0(ps, RELEASE);
     }
     M0(ctx, CTX_Flush);
     M0(list, RELEASE), M0(dctx, RELEASE), M0(st, RELEASE), M0(rtv, RELEASE), M0(tex, RELEASE);

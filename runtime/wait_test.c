@@ -79,14 +79,18 @@ static void *closer_waiter(void *arg) {
 }
 
 // Ö6, in a child: a worker keeps calling an import; the main thread calls ExitProcess(7). The detach hook writes 'D',
-// then 'P' if the worker made no import call in the next 30 ms (parked); a host atexit handler would write 'A'.
+// then 'P' if the worker then finished at most the one call it was already in (threads park at their next import call,
+// so a call that passed that check before EXITING was set still returns and counts) and nothing at all in a second
+// 30 ms ('R' if it kept running); a host atexit handler would write 'A'.
 static volatile int BUSY_CALLS;
 static int PIPE_W;
 static void detach(CPU *c) {
     (void)c;
     int n = BUSY_CALLS;
     usleep(30000);
-    write(PIPE_W, BUSY_CALLS == n ? "DP" : "DR", 2);
+    int n2 = BUSY_CALLS;
+    usleep(30000);
+    write(PIPE_W, n2 - n <= 1 && BUSY_CALLS == n2 ? "DP" : "DR", 2);
 }
 static void at_exit(void) { write(PIPE_W, "A", 1); }
 static void *busy(void *arg) {

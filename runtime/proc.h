@@ -48,6 +48,10 @@ uint64_t rt_thread_init_stack(CPU *c, uint64_t stack);
 // Undo rt_thread_init when the guest thread ends: frees its stack, TEB and TLS blocks; its slot (and thread id,
 // THREAD_TID(slot), as Windows reuses ids) goes to the next thread. The calling host thread must not run guest code after.
 void rt_thread_exit(CPU *c);
+// The calling thread's signal stack (seh.c): a fault that ends the host stack is handled there (EXCEPTION_STACK_OVERFLOW).
+// Each host thread that runs guest code calls it once; the free before the thread ends.
+void seh_thread_signal_stack(void);
+void seh_thread_signal_stack_free(void);
 // Calls fn(teb, arg) for the TEB of every live guest thread, with thread creation/exit held off (TlsAlloc/TlsFree
 // zero a slot in every thread, as Windows does).
 void rt_each_teb(void (*fn)(uint64_t teb, void *arg), void *arg);

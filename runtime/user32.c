@@ -40,7 +40,7 @@ enum {
     WM_ACTIVATEAPP = 0x1C, WM_SETCURSOR = 0x20, WM_GETMINMAXINFO = 0x24, WM_WINDOWPOSCHANGED = 0x47, WM_NCCREATE = 0x81, WM_NCDESTROY = 0x82,
     WM_INPUT = 0xFF, WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_CHAR = 0x102, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105,
     WM_TIMER = 0x113, WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201, WM_RBUTTONDOWN = 0x204, WM_MBUTTONDOWN = 0x207,
-    WM_MOUSEWHEEL = 0x20A, WM_XBUTTONDOWN = 0x20B, WM_HOTKEY = 0x312,
+    WM_MOUSEWHEEL = 0x20A, WM_XBUTTONDOWN = 0x20B, WM_HOTKEY = 0x312, WM_INPUTLANGCHANGE = 0x51,
 };
 enum { GWL_HINSTANCE = -6, GWL_ID = -12, GWL_STYLE = -16, GWL_EXSTYLE = -20, GWL_USERDATA = -21 };
 enum { WS_VISIBLE = 0x10000000, WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000 };
@@ -125,6 +125,7 @@ static void work_px(int *l, int *t, int *r, int *b) {
 }
 
 static int GRAB_WANT;  // the game asked ClipCursor to confine the mouse
+static void layout_changed(void);
 static void sdl_init(void) {
     static int done;
     if (done) return;
@@ -135,6 +136,7 @@ static void sdl_init(void) {
     SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");  // FULLSCREEN_DESKTOP = a borderless window over the menu bar
     if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) fprintf(stderr, "[as64mac] SDL_Init: %s\n", SDL_GetError());
     else mac_menu_install();  // SDL made the app menu
+    user32_layout_load(NULL), mac_kbd_watch(layout_changed);
 }
 
 // ---- window classes and windows ----
@@ -412,8 +414,9 @@ HOST(user32, GetWindowLongW) {
 }
 // ---- the ANSI and enumeration calls mss64.dll makes to find the game's main window (Miles' AIL_HWND: the top-level window
 // of this process that is not owned and not a child, else the active, else the foreground one). The windows here are all
-// top-level and unowned; slot order stands in for the z-order (shortcut, as WindowFromPoint's: upgrade with a z-order
-// if overlapping windows appear).
+// top-level and unowned.
+// shortcut: slot order stands in for the z-order (as in WindowFromPoint), upgrade with a z-order if overlapping
+// windows appear.
 HOST(user32, GetWindowLongA) { host_user32_GetWindowLongW(c, sp); }
 // GetWindowLongPtrA(hwnd, index): the pointer-sized fields too (GWLP_WNDPROC -4, GWLP_HWNDPARENT -8: no owners here)
 HOST(user32, GetWindowLongPtrA) {
@@ -770,8 +773,8 @@ static void timers(void) {
     pthread_mutex_unlock(&TLOCK);
 }
 
-// ---- keyboard: SDL scancode -> Windows virtual-key code and set-1 scan code (US layout) ----
-static uint32_t vk_of(SDL_Scancode s) {
+// ---- keyboard: SDL scancode -> Windows virtual-key code and set-1 scan code ----
+static uint32_t us_vk(SDL_Scancode s) {  // the US layout's VK of a physical key
     if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) return 'A' + (s - SDL_SCANCODE_A);
     if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_9) return '1' + (s - SDL_SCANCODE_1);
     if (s == SDL_SCANCODE_0) return '0';
@@ -800,6 +803,101 @@ static uint32_t vk_of(SDL_Scancode s) {
     case SDL_SCANCODE_LGUI: case SDL_SCANCODE_RGUI: return 0x11;  // Command acts as Control
     default: return 0;
     }
+}
+// The active macOS layout moves the letter and OEM VKs, as Windows' layout does (docs/TODO.md 39): a key whose Shift
+// character is an ASCII letter gets that letter's VK (AZERTY A/Q, QWERTZ Y/Z, Dvorak; Turkish-Q's ı key stays VK_I, its
+// i key, Shift İ, does not take it); one whose plain character is US OEM punctuation gets that VK; the digit row and
+// every other key keep their US VK. A VK two keys want goes to the one at its US position; a key that then has none
+// takes the VK the other key left. Layouts with fewer than 20 ASCII letter keys keep every US VK, as Windows' do.
+// shortcut: non-ASCII OEM keys keep their US position's VK (Windows' German ß is VK_OEM_4, ours VK_OEM_MINUS, swapped with
+// '-'), so a binding on such a key may differ from Windows; upgrade with Windows' kbd*.dll tables if a player reports it.
+static const uint8_t MAC_KEY[SDL_NUM_SCANCODES] = {  // Mac virtual key code + 1 of the keys a layout moves
+    [SDL_SCANCODE_A] = 0x01, [SDL_SCANCODE_S] = 0x02, [SDL_SCANCODE_D] = 0x03, [SDL_SCANCODE_F] = 0x04, [SDL_SCANCODE_H] = 0x05,
+    [SDL_SCANCODE_G] = 0x06, [SDL_SCANCODE_Z] = 0x07, [SDL_SCANCODE_X] = 0x08, [SDL_SCANCODE_C] = 0x09, [SDL_SCANCODE_V] = 0x0A,
+    [SDL_SCANCODE_B] = 0x0C, [SDL_SCANCODE_Q] = 0x0D, [SDL_SCANCODE_W] = 0x0E,
+    [SDL_SCANCODE_E] = 0x0F, [SDL_SCANCODE_R] = 0x10, [SDL_SCANCODE_Y] = 0x11, [SDL_SCANCODE_T] = 0x12,
+    [SDL_SCANCODE_EQUALS] = 0x19, [SDL_SCANCODE_MINUS] = 0x1C, [SDL_SCANCODE_RIGHTBRACKET] = 0x1F, [SDL_SCANCODE_O] = 0x20,
+    [SDL_SCANCODE_U] = 0x21, [SDL_SCANCODE_LEFTBRACKET] = 0x22, [SDL_SCANCODE_I] = 0x23, [SDL_SCANCODE_P] = 0x24,
+    [SDL_SCANCODE_L] = 0x26, [SDL_SCANCODE_J] = 0x27, [SDL_SCANCODE_APOSTROPHE] = 0x28, [SDL_SCANCODE_K] = 0x29,
+    [SDL_SCANCODE_SEMICOLON] = 0x2A, [SDL_SCANCODE_BACKSLASH] = 0x2B, [SDL_SCANCODE_COMMA] = 0x2C, [SDL_SCANCODE_SLASH] = 0x2D,
+    [SDL_SCANCODE_N] = 0x2E, [SDL_SCANCODE_M] = 0x2F, [SDL_SCANCODE_PERIOD] = 0x30,  // not Grave / ISO key: their VK stays
+};
+static uint8_t LAYOUT_VK[SDL_NUM_SCANCODES];  // 0: the US VK
+static char KL_NAME[9] = "00000409";          // GetKeyboardLayoutNameA
+static uint64_t KL_HKL = 0x04090409;          // GetKeyboardLayout
+static uint32_t vk_of(SDL_Scancode s) { return (unsigned)s < SDL_NUM_SCANCODES && LAYOUT_VK[s] ? LAYOUT_VK[s] : us_vk(s); }
+static uint32_t oem_vk(uint32_t ch) {  // the US key that types ch unshifted
+    switch (ch) {
+    case ';': return 0xBA; case '=': case '+': return 0xBB; case ',': return 0xBC; case '-': return 0xBD; case '.': return 0xBE;
+    case '/': return 0xBF; case '[': return 0xDB;  // not '`': VK_OEM_3 stays on the key left of 1 case '\\': return 0xDC; case ']': return 0xDD;
+    case '\'': return 0xDE;
+    default: return 0;
+    }
+}
+// plain/shifted: per Mac key code (mac_kbd_layout).
+static void layout_apply(const uint16_t plain[128], const uint16_t shifted[128]) {
+    uint8_t want[SDL_NUM_SCANCODES] = {0};
+    int owner[256], letters = 0;
+    for (int i = 0; i < 256; i++) owner[i] = -1;
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) {
+        if (!MAC_KEY[sc]) continue;
+        int k = MAC_KEY[sc] - 1;
+        uint32_t up = shifted[k], lo = plain[k];
+        want[sc] = up >= 'A' && up <= 'Z' ? up : lo >= 'a' && lo <= 'z' && (!up || up == lo - 32) ? lo - 32 : oem_vk(lo);
+        letters += want[sc] >= 'A' && want[sc] <= 'Z';
+    }
+    if (letters < 20) memset(want, 0, sizeof want);  // Cyrillic, Greek...: Windows keeps the US VKs there
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++)  // a VK goes first to the key at its US position
+        if (want[sc] && want[sc] == us_vk((SDL_Scancode)sc)) owner[want[sc]] = sc;
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++)
+        if (want[sc] && owner[want[sc]] < 0) owner[want[sc]] = sc;
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) LAYOUT_VK[sc] = 0;
+    for (int v = 0; v < 256; v++) if (owner[v] >= 0) LAYOUT_VK[owner[v]] = (uint8_t)v;
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) {  // a key left without a VK: its US one, else the one its taker left...
+        if (!MAC_KEY[sc] || LAYOUT_VK[sc]) continue;
+        uint32_t u = us_vk((SDL_Scancode)sc);
+        for (int hop = 0; hop < 64 && owner[u] >= 0; hop++) u = us_vk((SDL_Scancode)owner[u]);
+        if (owner[u] < 0) owner[u] = sc, LAYOUT_VK[sc] = (uint8_t)u;
+        else fprintf(stderr, "[user32] keyboard layout: no free VK for scancode %d, it keeps %#x\n", sc, us_vk((SDL_Scancode)sc));
+    }
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) if (LAYOUT_VK[sc] == us_vk((SDL_Scancode)sc)) LAYOUT_VK[sc] = 0;
+}
+// Reads the layout (main thread). id: a TIS id for the self-test, NULL for the current one. 1 if read.
+int user32_layout_load(const char *id) {
+    uint16_t plain[128], shifted[128];
+    char name[128];
+    uint32_t lcid = 0;
+    int iso = 0;
+    if (!mac_kbd_layout(id, plain, shifted, name, sizeof name, &lcid, &iso)) {
+        fprintf(stderr, "[user32] keyboard layout %s: not read, keys stay US\n", id ? id : "(current)");
+        return 0;
+    }
+    layout_apply(plain, shifted);
+    // KLID: the layout's language. Variants with their own Windows KLID are told apart by name.
+    // shortcut: other variants (e.g. Polish 214, Czech QWERTY) report their language's base KLID; it only names the
+    // game's languageswitcher/<KLID> sound, upgrade if a layout's sound is missing.
+    uint32_t lang = lcid & 0x3ff ? (lcid & 0xfc00 ? lcid & 0xffff : 0x400 | (lcid & 0x3ff)) : 0x409, var = 0;  // "tr": SUBLANG_DEFAULT
+    const char *n = strrchr(name, '.') ? strrchr(name, '.') + 1 : name;
+    static const struct { const char *n; uint16_t lang; } REGION[] = {  // a language's other countries' layouts
+        {"British", 0x809}, {"British-PC", 0x809}, {"Irish", 0x1809}, {"IrishExtended", 0x1809}, {"Canadian", 0x1009},
+        {"Australian", 0xC09}, {"NewZealand", 0x1409}, {"CanadianFrench-PC", 0xC0C}, {"Canadian-CSA", 0xC0C},
+        {"Belgian", 0x80C}, {"SwissFrench", 0x100C}, {"SwissGerman", 0x807}, {"Austrian", 0xC07}, {"Brazilian", 0x416},
+        {"Brazilian-ABNT2", 0x416}, {"Brazilian-Pro", 0x416}, {"Portuguese", 0x816}, {"LatinAmerican", 0x80A},
+    };
+    for (unsigned i = 0; i < sizeof REGION / sizeof *REGION; i++) if (!strcmp(n, REGION[i].n)) lang = REGION[i].lang;
+    if (!strcmp(n, "Dvorak")) var = 1;
+    else if (!strcmp(n, "USInternational-PC")) var = 2;
+    else if (!strcmp(n, "Turkish") || !strcmp(n, "Turkish-Standard")) var = 1;  // Turkish F
+    snprintf(KL_NAME, sizeof KL_NAME, "%04X%04X", var, lang);
+    KL_HKL = (uint64_t)(var ? 0xF000 | var : lang) << 16 | lang;
+    int moved = 0;
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) moved += LAYOUT_VK[sc] != 0;
+    fprintf(stderr, "[user32] keyboard layout %s (%s, %s): %d keys differ from US\n", name, KL_NAME, iso ? "ISO" : "ANSI", moved);
+    return 1;
+}
+static void layout_changed(void) {  // the user picked another input source: the game hears it as Windows tells it
+    if (!user32_layout_load(NULL)) return;
+    post(FOCUS, WM_INPUTLANGCHANGE, 1 /* DEFAULT_CHARSET */, KL_HKL);
 }
 static uint32_t side_vk(SDL_Scancode s) {  // VK_LSHIFT..VK_RMENU for GetAsyncKeyState
     switch (s) {
@@ -1114,15 +1212,18 @@ static void translate(SDL_Event *e) {
         }
         break;
     case SDL_KEYDOWN: case SDL_KEYUP: {
-        uint32_t vk = vk_of(e->key.keysym.scancode), sv = side_vk(e->key.keysym.scancode);
+        static uint8_t held[SDL_NUM_SCANCODES];  // the VK a key went down as: its up is the same key even if the layout changed
+        SDL_Scancode ks = e->key.keysym.scancode;
+        int down = e->type == SDL_KEYDOWN, ext = extended(ks);
+        uint32_t vk = (unsigned)ks < SDL_NUM_SCANCODES && !down && held[ks] ? held[ks] : vk_of(ks), sv = side_vk(ks);
         if (!vk) break;
-        int down = e->type == SDL_KEYDOWN, ext = extended(e->key.keysym.scancode);
+        if ((unsigned)ks < SDL_NUM_SCANCODES) held[ks] = down ? (uint8_t)vk : 0;
         KEYSTATE[vk] = down ? 0x80 : 0;
         if (sv) KEYSTATE[sv] = down ? 0x80 : 0;
         if (down) __atomic_store_n(&PRESSED[vk], 1, __ATOMIC_RELAXED), __atomic_store_n(&PRESSED[sv ? sv : vk], 1, __ATOMIC_RELAXED);
         int alt = KEYSTATE[0x12] != 0;
         if (!(h = hwnd_of_sdl(e->key.windowID))) h = FOCUS;
-        uint32_t sc = e->key.keysym.scancode == SDL_SCANCODE_RSHIFT ? 0x36 : scan_of(vk);
+        uint32_t sc = ks == SDL_SCANCODE_RSHIFT ? 0x36 : scan_of(us_vk(ks));  // the physical key's scan code
         uint32_t lp = 1 | sc << 16 | (ext ? 1u << 24 : 0) | (e->key.repeat ? 1u << 30 : 0) | (down ? 0 : 3u << 30) | (alt ? 1u << 29 : 0);
         if (down && !e->key.repeat) {
             uint32_t mods = (alt ? 1 : 0) | (KEYSTATE[0x11] ? 2 : 0) | (KEYSTATE[0x10] ? 4 : 0);
@@ -1366,10 +1467,24 @@ HOST(user32, IsCharAlphaNumericW) {
     ret_i32(c, iswalnum_l(ch, nls_locale()) != 0);
 }
 
-// ---- keyboard layout (US) and hot keys ----
-HOST(user32, GetKeyboardLayout) { ret_i64(c, 0x04090409); }
-HOST(user32, GetKeyboardLayoutNameA) { strcpy(ARG_PTR(0), "00000409"); ret_i32(c, 1); }
-static uint32_t map_vk(uint32_t code, uint32_t t) {  // MAPVK_VK_TO_VSC 0, VSC_TO_VK 1, VK_TO_CHAR 2, VSC_TO_VK_EX 3
+// ---- keyboard layout (the active macOS one, user32_layout_load) and hot keys ----
+HOST(user32, GetKeyboardLayout) { ret_i64(c, KL_HKL); }
+HOST(user32, GetKeyboardLayoutNameA) { memcpy(ARG_PTR(0), KL_NAME, 9); ret_i32(c, 1); }
+static uint32_t us_map_vk(uint32_t code, uint32_t t);
+static uint32_t map_vk(uint32_t code, uint32_t t) {  // the layout's: a moved key's scan code is where it sits
+    if (t == 0) {
+        for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++)
+            if (LAYOUT_VK[sc] && LAYOUT_VK[sc] == code) return scan_of(us_vk((SDL_Scancode)sc));
+        int gone = 0;  // a US VK the layout gave to another key and gave this key none of
+        for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) gone |= LAYOUT_VK[sc] && us_vk((SDL_Scancode)sc) == code;
+        return gone ? 0 : us_map_vk(code, t);
+    }
+    uint32_t u = us_map_vk(code, t);
+    for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++)
+        if (LAYOUT_VK[sc] && us_vk((SDL_Scancode)sc) == u) return LAYOUT_VK[sc];
+    return u;
+}
+static uint32_t us_map_vk(uint32_t code, uint32_t t) {  // MAPVK_VK_TO_VSC 0, VSC_TO_VK 1, VK_TO_CHAR 2, VSC_TO_VK_EX 3
     if (t == 0) return scan_of(code);
     if (t == 2) return (code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9') || code == ' ' ? code : 0;
     if (t == 3) switch (code) {  // left/right modifiers (mow4mac: Shift bindings read VK_LSHIFT/VK_RSHIFT)
@@ -1383,7 +1498,7 @@ static uint32_t map_vk(uint32_t code, uint32_t t) {  // MAPVK_VK_TO_VSC 0, VSC_T
     return 0;
 }
 HOST(user32, MapVirtualKeyW) { ret_i32(c, map_vk((uint32_t)ARG(0), (uint32_t)ARG(1))); }
-HOST(user32, MapVirtualKeyExW) { ret_i32(c, map_vk((uint32_t)ARG(0), (uint32_t)ARG(1))); }  // (.., layout): US only
+HOST(user32, MapVirtualKeyExW) { ret_i32(c, map_vk((uint32_t)ARG(0), (uint32_t)ARG(1))); }  // (.., layout): the active one (AS64 passes GetKeyboardLayout's)
 // A matching key press posts WM_HOTKEY (wParam id, lParam vk << 16 | MOD_ALT 1 / CONTROL 2 / SHIFT 4) instead of WM_KEYDOWN.
 HOST(user32, RegisterHotKey) {  // (hwnd, id, modifiers, vk)
     if (NHOTKEYS == 16) return fprintf(stderr, "[as64mac] RegisterHotKey: all 16 slots in use\n"), ret_i32(c, 0);

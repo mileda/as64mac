@@ -159,6 +159,12 @@ class Image:
                 out.append((self.base + b, self.base + e, self.base + (u & ~1)))
         return sorted(out)
 
+    def stamp(self) -> str:
+        """Which build of the file this is (PE link time, checksum, size): discover.pkl and build/fn_table.c record it so
+        an analysis of another version of the file is never used (an in-place upgrade keeps build/)."""
+        h = self.pe.FILE_HEADER, self.pe.OPTIONAL_HEADER
+        return f"{h[0].TimeDateStamp:08x}-{h[1].CheckSum:08x}-{h[1].SizeOfImage:x}"
+
     def unwind_flags(self, uw: int) -> int:
         """UNW_FLAG_* bits of the UNWIND_INFO at VA `uw` (1 EHANDLER, 2 UHANDLER, 4 CHAININFO)."""
         return self.mem[uw - self.base] >> 3

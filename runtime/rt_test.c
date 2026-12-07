@@ -41,7 +41,8 @@ static void check(const char *what, int ok) {
 
 #define G(rva) (0x140000000ull + (rva))  // build/syms.tsv
 enum { STRLEN = 0x100f370, MEMCMP = 0x100ee30, STRCMP = 0x100f4c0, MEMSET = 0x100ef30, SQRT = 0xff8480, SINF = 0x1009440,
-       POWF = 0x1007ca0, CONTROL87 = 0xfd8b90, DYN_TLS_INIT = 0xfaff20 };
+       POWF = 0x1007ca0, CONTROL87 = 0xfd8b90, DYN_TLS_INIT = 0xfaff20,
+       CRC32 = 0xfa72d0, CRC32_IMPL = 0x134b000, CRC32_PCLMUL_AVX = 0xfa6240, CPU_FEATURES = 0x13dca28 };
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: rt_test path/to/as64.exe\n"); return 2; }
@@ -108,6 +109,15 @@ int main(int argc, char **argv) {
     x.f32[0] = 1.5f, y.f32[0] = 2.5f;
     r = call(G(POWF), 0, 0, 0, 0, x, y);
     printf("     powf(1.5, 2.5) = %.9g (%#x), host %.9g\n", r.xmm[0].f32[0], f32_bits(r.xmm[0].f32[0]), powf(1.5f, 2.5f));
+
+    // docs/TODO.md 70: libdeflate's dispatcher must pick the PCLMUL/AVX crc32, never the untranslated AVX-512 ones
+    // (they need XCR0 & 0xe6 == 0xe6; our xgetbv gives 7) — the first call resolves crc32_impl.
+    check("libdeflate_crc32(\"123456789\") == 0xcbf43926",
+          (uint32_t)call_i(G(CRC32), 0, (uint64_t)(uintptr_t)"123456789", 9).rax == 0xcbf43926u);
+    printf("     libdeflate cpu features %#x, crc32_impl %#llx\n", rd32(G(CPU_FEATURES)),
+           (unsigned long long)rd64(G(CRC32_IMPL)));
+    check("libdeflate crc32 dispatch chose crc32_x86_pclmulqdq_avx (not vpclmulqdq_avx512)",
+          rd64(G(CRC32_IMPL)) == G(CRC32_PCLMUL_AVX) && !(rd32(G(CPU_FEATURES)) & 0x1e0));
 
     printf(FAILS ? "%d FAILED\n" : "all passed\n", FAILS);
     return FAILS != 0;

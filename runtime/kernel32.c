@@ -168,7 +168,7 @@ HOST(kernel32, HeapDestroy) { if (ARG(0) != PROCESS_HEAP) free(ARG_PTR(0)); ret_
 // GetProcessHeaps(n, handles) -> the number of heaps: one, every heap handle being the host malloc.
 HOST(kernel32, GetProcessHeaps) { if ((uint32_t)ARG(0) >= 1 && ARG(1)) wr64(ARG(1), PROCESS_HEAP); ret_i32(c, 1); }
 // HeapSummary(heap, flags, HEAP_SUMMARY { DWORD cb; SIZE_T cbAllocated @8, cbCommitted @16, cbReserved @24,
-// cbMaxReserve @32 }) -> BOOL. Callers (AS64 1.2.10): FillMemoryGroup (the memory report / memRegions command).
+// cbMaxReserve @32 }) -> BOOL. Callers (AS64 1.2.15): FillMemoryGroup (the memory report / memRegions command).
 // shortcut: allocated = the bytes the guest's HeapAlloc blocks ask for (HEAP_LIVE); committed and reserved = malloc's
 // own figure for the whole process (Metal, SDL and the runtime included; Windows counts that heap only); max reserve
 // 0. Upgrade if the report's heap lines are compared with Windows'.

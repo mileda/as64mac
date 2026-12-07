@@ -142,6 +142,9 @@ Useful switches (environment variables):
   To move to a new as64mac version: unpack the new AS64 package into a new folder, point `AS64_PKG` in `local.env`
   at it and run `sh build.sh` again; the links in `game/` are repointed to it (what the game wrote there stays).
 - **Low frame rate on battery**: macOS may throttle on battery; compare on the charger.
+- **Sound options "DirectSound3D" and "EAX"**: they need DirectSound output, which as64mac does not have. The game
+  then plays in stereo and changes the option to "stereo speakers". Use "use system settings" (the default),
+  "headphones" or a speaker layout such as 5.1 instead: those work.
 
 ## How it works (short)
 

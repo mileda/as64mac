@@ -777,7 +777,9 @@ HOST(kernel32, LoadLibraryA) { ret_i64(c, load(c, sp, ARG_STR(0))); }
 HOST(kernel32, LoadLibraryExA) { ret_i64(c, load(c, sp, ARG_STR(0))); }
 HOST(kernel32, LoadLibraryW) { char n[1024]; ret_i64(c, utf16_to_utf8(ARG(0), n, sizeof n) ? load(c, sp, n) : 0); }
 HOST(kernel32, LoadLibraryExW) { char n[1024]; ret_i64(c, utf16_to_utf8(ARG(0), n, sizeof n) ? load(c, sp, n) : 0); }
-HOST(kernel32, FreeLibrary) { ret_i32(c, 1); }  // modules stay loaded
+// shortcut: modules stay loaded (DLL_PROCESS_DETACH only at exit, no unmapping); Miles loads its providers once at AIL_startup
+// and frees them only at exit. Upgrade if a module is ever loaded again after FreeLibrary and expects a fresh state.
+HOST(kernel32, FreeLibrary) { ret_i32(c, 1); }
 HOST(kernel32, GetModuleHandleW) {
     char n[1024];
     if (!ARG(0)) return ret_i64(c, EXE_BASE);

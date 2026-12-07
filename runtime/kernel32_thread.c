@@ -22,6 +22,8 @@
 #include "proc.h"
 
 __attribute__((weak)) void user32_thread_reset(int slot) { (void)slot; }  // user32.c's replaces it; the kernel32 tests have none
+__attribute__((weak)) void seh_thread_signal_stack(void) {}       // seh.c's replace them (tests without seh.c: none)
+__attribute__((weak)) void seh_thread_signal_stack_free(void) {}
 
 enum { CREATE_SUSPENDED = 0x4, STILL_ACTIVE = 259, DLL_THREAD_ATTACH = 2, DLL_THREAD_DETACH = 3 };
 enum { ERROR_INVALID_HANDLE = 6, ERROR_NOT_ENOUGH_MEMORY = 8, ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122,
@@ -88,6 +90,7 @@ static void *thread_main(void *p) {
     CPU *c = s.c;
     Obj *o = s.o;
     rt_thread_cpu = c, SELF = o;
+    seh_thread_signal_stack();
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     char name[48];  // shows in sample/Instruments/lldb
     snprintf(name, sizeof name, "guest %llu %#llx", (unsigned long long)o->tid, (unsigned long long)o->start);
@@ -120,6 +123,7 @@ static void *thread_main(void *p) {
     obj_signal();
     obj_unlock();
     rt_thread_exit(c);
+    seh_thread_signal_stack_free();
     free(c);
     SELF = NULL;
     obj_close(s.own);

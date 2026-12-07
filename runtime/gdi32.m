@@ -600,3 +600,63 @@ void mac_menu_install(void) {
     fps.toolTip = @"Frames per second, frame time and GPU time per frame in the top-left corner";
     [app insertItem:fps atIndex:at + 2];
 }
+
+// ---- the active keyboard layout (user32's VKs, docs/TODO.md 39). HIToolbox through dlsym, so no build needs Carbon.
+#include <Carbon/Carbon.h>
+static void *carbon(const char *s) {
+    static void *h;
+    if (!h) h = dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", RTLD_LAZY);
+    return h ? dlsym(h, s) : NULL;
+}
+#define CARBON(f) __typeof__(&f) f##_ = carbon(#f)
+int mac_kbd_layout(const char *id, uint16_t plain[128], uint16_t shifted[128], char *name, int n, uint32_t *lcid, int *iso) {
+    CARBON(TISCopyCurrentKeyboardLayoutInputSource); CARBON(TISCreateInputSourceList); CARBON(TISGetInputSourceProperty);
+    CARBON(UCKeyTranslate); CARBON(LMGetKbdType); CARBON(KBGetLayoutType);
+    CFStringRef *p_id = carbon("kTISPropertyInputSourceID"), *p_data = carbon("kTISPropertyUnicodeKeyLayoutData"),
+                *p_langs = carbon("kTISPropertyInputSourceLanguages");
+    if (!TISCopyCurrentKeyboardLayoutInputSource_ || !TISCreateInputSourceList_ || !TISGetInputSourceProperty_ ||
+        !UCKeyTranslate_ || !LMGetKbdType_ || !KBGetLayoutType_ || !p_id || !p_data || !p_langs) return 0;
+    TISInputSourceRef src = NULL;
+    if (!id) src = TISCopyCurrentKeyboardLayoutInputSource_();
+    else {
+        CFStringRef s = CFStringCreateWithCString(NULL, id, kCFStringEncodingUTF8);
+        const void *k[] = {*p_id}, *v[] = {s};
+        CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFArrayRef a = TISCreateInputSourceList_(d, true);
+        if (a && CFArrayGetCount(a)) src = (TISInputSourceRef)CFRetain(CFArrayGetValueAtIndex(a, 0));
+        if (a) CFRelease(a);
+        CFRelease(d), CFRelease(s);
+    }
+    if (!src) return 0;
+    CFDataRef data = TISGetInputSourceProperty_(src, *p_data);
+    CFStringRef sid = TISGetInputSourceProperty_(src, *p_id);
+    CFArrayRef langs = TISGetInputSourceProperty_(src, *p_langs);
+    int ok = data != NULL;
+    if (ok) {
+        const UCKeyboardLayout *lay = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
+        UInt32 kbd = LMGetKbdType_();
+        for (int k = 0; k < 128; k++)
+            for (int sh = 0; sh < 2; sh++) {
+                UInt32 dead = 0; UniCharCount len = 0; UniChar ch[4] = {0};
+                OSStatus e = UCKeyTranslate_(lay, (UInt16)k, kUCKeyActionDown, sh ? (shiftKey >> 8) & 0xff : 0, kbd,
+                                             1 << kUCKeyTranslateNoDeadKeysBit, &dead, 4, &len, ch);
+                (sh ? shifted : plain)[k] = e == noErr && len == 1 ? ch[0] : 0;
+            }
+        *iso = KBGetLayoutType_(kbd) == kKeyboardISO;
+    }
+    if (!sid || !CFStringGetCString(sid, name, n, kCFStringEncodingUTF8)) snprintf(name, n, "?");
+    *lcid = langs && CFArrayGetCount(langs) ? CFLocaleGetWindowsLocaleCodeFromLocaleIdentifier(CFArrayGetValueAtIndex(langs, 0)) : 0;
+    CFRelease(src);
+    return ok;
+}
+static void (*KBD_CHANGED)(void);
+static void kbd_note(CFNotificationCenterRef c, void *o, CFNotificationName n, const void *obj, CFDictionaryRef u) {
+    if (KBD_CHANGED) KBD_CHANGED();
+}
+void mac_kbd_watch(void (*changed)(void)) {
+    CFStringRef *note = carbon("kTISNotifySelectedKeyboardInputSourceChanged");
+    if (!note || KBD_CHANGED) return;
+    KBD_CHANGED = changed;
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, kbd_note, *note, NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+}

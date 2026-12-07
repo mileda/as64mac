@@ -93,7 +93,7 @@ static void *other_waiter(void *arg) {
     struct kevent ev;
     while (kevent(kq, NULL, 0, &ev, 1, NULL) < 0 && errno == EINTR) {}
     close(kq);
-    ended(o, 0);  // shortcut (file header): not our child, its exit status isn't reported
+    ended(o, 0);  // shortcut: not our child, its exit status isn't reported; upgrade as the file header says
     return NULL;
 }
 // The children made here: OpenProcess of one of them gives its object (the exit code is known only to its waiter)

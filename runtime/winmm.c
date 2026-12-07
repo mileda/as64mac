@@ -72,6 +72,7 @@ static void *cb_main(void *arg) {
     CPU *c = calloc(1, sizeof *c);
     rt_thread_init(c);
     rt_thread_cpu = c;
+    seh_thread_signal_stack();
     pthread_setname_np("guest winmm callbacks");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     rt_tls_callbacks(c, 2);  // DLL_THREAD_ATTACH, as for any thread of the process

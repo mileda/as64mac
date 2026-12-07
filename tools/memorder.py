@@ -22,7 +22,7 @@ and string ops stay plain.
 
 shortcut: a flag on the heap polled with a plain `mov` outside a yield/spin loop, in a function with no locked
 instruction, and its writer's plain stores, are not found (no rip address to follow); yield calls through a
-`jmp [slot]` thunk (as64 0x140f39230 WaitOnAddress) are not seen as yields. Checked 2026-12-01 (TODO 87): every as64
+`jmp [slot]` thunk (as64 1.2.15 0x140fb0dc0 WaitOnAddress) are not seen as yields. Checked 2026-12-01 (TODO 87): every as64
 caller of the WaitOnAddress / WakeByAddressAll wrappers (24) is a `locked` function, condition-variable wakes go through
 mutex-protected state, and _Init_thread_footer's guard store is published by the host SRW lock's casal. Upgrade if a
 race shows up on ARM64 that x86 hides.

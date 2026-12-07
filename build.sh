@@ -90,9 +90,13 @@ for m in $MODS; do
     step $PY -I tools/ehinfo.py $m
     step $PY -I tools/memorder.py $m
 done
+# "0 failures" only counts decoded code: stop if a stored address points into bytes discover.py never decoded
+say "coverage check (code discovery missed)"
+step $PY -I tools/coverage_check.py $MODS
 # The inline caches (tools/icache_sites.txt) only call functions listed in build/fn_table.c (lift.py is_lifted),
-# which comes from the lifted modules: on a first build, lift once for the list, then again with the caches.
-if [ ! -f build/fn_table.c ]; then
+# which comes from the lifted modules: on a first build (or new game files), lift once for the list, then again with
+# the caches.
+if ! $PY -I tools/fn_table.py --check build/fn_table.c $MODS; then
     say "lifting (first pass, for the function list)"
     for m in $MODS; do step $PY -I tools/lift_all.py $m; done
     step $PY -I tools/fn_table.py build/fn_table.c $MODS

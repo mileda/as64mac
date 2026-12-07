@@ -20,7 +20,7 @@ typedef struct { uint64_t r; uint32_t status, mxcsr; } Res;  // status: 0 return
 
 #define USE_FMA3_LIB 0x1413dd2e4ull  // build/syms.tsv: __use_fma3_lib, __fma3_is_available
 #define FMA3_IS_AVAILABLE 0x1413dd2e8ull
-#define USER_MATHERR 0x1413dd828ull     // written by __acrt_initialize_user_matherr 0x140f75290
+#define USER_MATHERR 0x1413dd828ull     // written by __acrt_initialize_user_matherr (1.2.15 0x140ff0d60)
 #define SECURITY_COOKIE 0x14134b140ull
 
 static sigjmp_buf JB;

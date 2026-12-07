@@ -331,6 +331,17 @@ int main(int argc, char **argv) {
         check("  the game's fallback, stereo, opens", dig != 0);
         if (dig) close_driver(dig);
     }
+    // The options' "directsound3d" (0xA0) and "eax" (0xC0) speaker setups need DirectSound output, which runtime/winmm.c
+    // refuses (TODO 100(a)): the open fails and the game falls back to stereo and writes "stereo_speakers" into the
+    // option (eDeviceSoundManager.cpp OpenDriver). This pins that behaviour until DirectSound output exists.
+    for (int k = 0; k < 2; k++) {
+        int spec = k ? 0xC0 : 0xA0;
+        uint64_t dig = open_driver(spec);
+        const char *err = dig ? "opened" : (const char *)(uintptr_t)ail("AIL_last_error", 0, a, 0);
+        printf("     %s: %s\n", k ? "MSS_MC_EAX2" : "MSS_MC_DIRECTSOUND3D", err);
+        check(k ? "  eax setup is refused (no DirectSound output)" : "  directsound3d setup is refused (no DirectSound output)", !dig);
+        if (dig) close_driver(dig);
+    }
     // a 2D sample (as the game's music and interface sounds) plays whole, once, at its rate
     for (int k = 0; k < 3; k++) {
         uint64_t dig = open_driver(MSS_MC_STEREO);

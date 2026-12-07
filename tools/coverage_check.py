@@ -122,7 +122,8 @@ def check(module):
         starts = [a] + [x for x in range((a + 15) & ~15, b, 16)]
         code = max((straight(img, text, t_lo, x), x) for x in starts)
         kind = "ref" if hit else "chain" if any(a <= c < b for c in chained) else \
-            "index" if any(t <= a < t + 8 for t in index) else "code" if code[0] >= 3 else "data"
+            "index" if any(t <= a < t + 256 and all(text[x - t_lo] in PAD for x in range(t, a)) for t in index) \
+            else "code" if code[0] >= 3 else "data"  # a table's leading 0 entries are trimmed as padding
         runs.append((kind, a, b - a, hit[:4], code))
         i = j
     return runs

@@ -1375,6 +1375,8 @@ int pt_presents(void) { return PRESENTS; }
 // gap it suspends each thread of the process in turn, walks its frame-pointer chain and maps the host return
 // addresses to lifted functions (seh.c guest_fn_at). When the gap ends, every thread with lifted frames is printed:
 // its distinct guest stacks (innermost first, at most 12 functions) and how many samples each had. Names: build/syms.tsv.
+// shortcut: always on, and only the first STALL_THREADS threads, the first STALL_SAMPLES samples of a gap and
+// STALL_DEPTH frames are kept (the rest is dropped unlogged); upgrade if a freeze's culprit falls outside them.
 __attribute__((weak)) uint64_t guest_fn_at(uint64_t pc) { (void)pc; return 0; }  // seh.c's (tests without it: none)
 enum { STALL_SAMPLES = 16, STALL_DEPTH = 12, STALL_THREADS = 96 };
 #define STALL_AT 0.3
@@ -1577,7 +1579,8 @@ COM_METHOD(d3d11, IDXGISwapChain, Present) {  // (this, sync interval, flags)
         static int bn, binit, b0 = 2400;
         if (!binit++) burst = getenv("AS64MAC_FRAME_BURST"), b0 = getenv("AS64MAC_FRAME_BURST_AT") ? atoi(getenv("AS64MAC_FRAME_BURST_AT")) : 2400;
         // AS64MAC_POKE32=<guest addr>=<value>: diagnostic only, writes a 32-bit value at present 600 (e.g. the r_overlap
-        // console variable, 0x141a13028 in 1.2.2, 0x141a1b1b8 in 1.2.7 (1.2.8, 1.2.10, 1.2.13: not looked up), which registers lazily after startup.at runs; TODO 77).
+        // console variable's int value, 0x142434298 in 1.2.15 (XmlUtils.cpp function-local static, set to 3 where its name
+        // string 0x1410bcc60 is stored), which registers lazily after startup.at runs; TODO 77).
         static int pokes;
         if (pokes++ == 600) {
             const char *p = getenv("AS64MAC_POKE32");
@@ -2101,7 +2104,7 @@ COM_METHOD(d3d11, ID3D11DeviceContext, CopyResource) {  // (this, dst, src)
         static int n;
         if (n++ < 4) {
             fprintf(dbgf(), "p%d CopyResource video, stack code:", PRESENTS);
-            for (int i = 0, k = 0; i < 400 && k < 12; i++) { uint64_t v = rd64(c->rsp + 8 * (uint64_t)i); if (v >= 0x140001000ull && v < 0x142566000ull) fprintf(dbgf(), " %#llx", (unsigned long long)v), k++; }
+            for (int i = 0, k = 0; i < 400 && k < 12; i++) { uint64_t v = rd64(c->rsp + 8 * (uint64_t)i); if (rt_image_base(v) == 0x140000000ull) fprintf(dbgf(), " %#llx", (unsigned long long)v), k++; }
             fprintf(dbgf(), "\n");
         }
     }
@@ -2204,6 +2207,7 @@ typedef struct {
     char name[16];
     uint16_t cbs;       // constant buffer slots the MSL declares
     uint8_t tex[128];   // texture slots it declares: TT index
+    uint8_t ntex, texs[128];  // the slots with tex[i] != 0, ascending: draw() walks only these
     uint8_t sb[6];      // structured buffers: t slot + 1 of the one at Metal buffer 24 + k (dxbc_msl.c SB_SLOT)
     uint8_t dummied[16];  // slots already logged as bound by the game but replaced by a dummy
 } Shader;
@@ -2225,6 +2229,8 @@ static int parse_decls(Shader *s, const char *msl) {
             s->tex[r] = k;
         }
     }
+    s->ntex = 0;
+    for (int i = 0; i < 128; i++) if (s->tex[i]) s->texs[s->ntex++] = (uint8_t)i;
     return 1;
 }
 static Shader *SH[1 << 16];
@@ -2912,6 +2918,10 @@ static id<MTLRenderPipelineState> make_pipeline(const PKey *k, char *why, int wh
 static double PROC_T0;  // CACurrentMediaTime at load: the Y4 log's "up" times are process seconds
 __attribute__((constructor)) static void proc_t0(void) { PROC_T0 = CACurrentMediaTime(); }
 static id<MTLRenderPipelineState> pipeline(const PKey *k) {
+    // F5(3): most draws reuse the previous draw's pipeline; PIPE entries are never removed, so the last hit stays valid
+    static __thread PKey last;
+    static __thread id<MTLRenderPipelineState> last_p;
+    if (last_p && !memcmp(&last, k, sizeof *k)) return last_p;
     uint32_t h = 2166136261u;
     for (int i = 0; i < (int)(sizeof *k / 4); i++) h = (h ^ ((const uint32_t *)k)[i]) * 16777619u;
     pthread_mutex_lock(&PIPE_LOCK);
@@ -2938,6 +2948,7 @@ static id<MTLRenderPipelineState> pipeline(const PKey *k) {
     }
     id<MTLRenderPipelineState> p = PIPE[h].p;
     pthread_mutex_unlock(&PIPE_LOCK);
+    if (p) last = *k, last_p = p;
     return p;
 }
 
@@ -3235,8 +3246,9 @@ static void draw(G ctx, uint32_t count, uint32_t inst, uint32_t start, int32_t b
             if (x->vb[i]) {
                 id<MTLBuffer> b = HOBJ[rd64(x->vb[i] + O_HOST)];
                 NSUInteger key = x->vb_off[i] ^ (NSUInteger)x->vb_stride[i] << 40;
-                if (CH(vb[16 + i], (void *)b) | CH(vboff[16 + i], key))
-                    [e setVertexBuffer:b offset:x->vb_off[i] attributeStride:x->vb_stride[i] atIndex:16 + i];
+                int bc = CH(vb[16 + i], (void *)b), oc = CH(vboff[16 + i], key);  // same buffer: only the offset is set (F5(2))
+                if (bc) [e setVertexBuffer:b offset:x->vb_off[i] attributeStride:x->vb_stride[i] atIndex:16 + i];
+                else if (oc) [e setVertexBufferOffset:x->vb_off[i] attributeStride:x->vb_stride[i] atIndex:16 + i];
             }
         if (CH(vb[ZERO_SLOT], (void *)ZERO)) [e setVertexBuffer:ZERO offset:0 atIndex:ZERO_SLOT];
         for (int s = 0; s < 2; s++) {
@@ -3257,9 +3269,9 @@ static void draw(G ctx, uint32_t count, uint32_t inst, uint32_t start, int32_t b
                 }
                 id<MTLBuffer> b = cb ? HOBJ[rd64(cb + O_HOST)] : ZERO;
                 NSUInteger off = cb ? x->cboff[s][i] : 0;  // *SetConstantBuffers1 ranges
-                if (s ? CH(fb[i], (void *)b) | CH(fboff[i], off) : CH(vb[i], (void *)b) | CH(vboff[i], off)) {
-                    if (s) [e setFragmentBuffer:b offset:off atIndex:i]; else [e setVertexBuffer:b offset:off atIndex:i];
-                }
+                int bc = s ? CH(fb[i], (void *)b) : CH(vb[i], (void *)b), oc = s ? CH(fboff[i], off) : CH(vboff[i], off);
+                if (bc) { if (s) [e setFragmentBuffer:b offset:off atIndex:i]; else [e setVertexBuffer:b offset:off atIndex:i]; }
+                else if (oc) { if (s) [e setFragmentBufferOffset:off atIndex:i]; else [e setVertexBufferOffset:off atIndex:i]; }
             }
             // structured buffer SRVs: D3D11_BUFFER_SRV { FirstElement, NumElements } at view desc + 8; the counts
             // (0 for an unbound slot: every read gives 0) go to buffer 30 for the shader's range test
@@ -3276,8 +3288,8 @@ static void draw(G ctx, uint32_t count, uint32_t inst, uint32_t start, int32_t b
                 }
             }
             if (sh->sb[0]) { if (s) [e setFragmentBytes:sbn length:sizeof sbn atIndex:30]; else [e setVertexBytes:sbn length:sizeof sbn atIndex:30]; }
-            for (int i = 0; i < 128; i++) {
-                if (!sh->tex[i]) continue;
+            for (int j = 0; j < sh->ntex; j++) {
+                int i = sh->texs[j];
                 G v = x->srv[s][i], r = v ? rd64(v + V_RES) : 0;
                 // buffer SRVs belong to structured slots (above): one in a texture slot is a game/translator mismatch
                 id<MTLTexture> t = r && rd64(r) != BUFFER_VT ? srv_tex(v, sh->tex[i]) : DUMMY[sh->tex[i]];

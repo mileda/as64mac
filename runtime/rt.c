@@ -365,6 +365,8 @@ static int imp_module(uint64_t base) {  // the order of tools/lift.py IMP_MODULE
     case 0x150400000ull: return 2;
     case 0x150780000ull: return 3;
     case 0x14a000000ull: return 4;  // mss64.dll (Miles)
+    // shortcut: the 8 Miles providers (0x14a100000...) are not listed, their imports go through guest_call (speed
+    // only, not correctness); add them here and to lift.py IMP_MODULES if a profile shows those calls hot.
     default: return -1;
     }
 }

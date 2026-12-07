@@ -109,6 +109,9 @@ class Program:
         self._lifted = None
         self.img = load(module)
         d = pickle.load(open(build_dir(module) / "discover.pkl", "rb"))
+        if d.get("exe") != self.img.stamp():
+            raise SystemExit(f"{module}: build/{module}/discover.pkl is from another build of {self.img.path.name}: "
+                             f"run tools/discover.py, ehinfo.py and memorder.py {module} first")
         self.insns = d["insns"]
         self.jump_tables = d["jump_tables"]
         self.all_starts = set(d["calls"])
@@ -590,8 +593,9 @@ class FnLifter:
         elif m == "cpuid":
             self.emit("{ uint32_t a_, b_, c_, d_; cpuid_fixed((uint32_t)rax, (uint32_t)rcx, &a_, &b_, &c_, &d_); rax = a_; rbx = b_; rcx = c_; rdx = d_; }")
         elif m == "rdtsc":
-            # shortcut: a 1 GHz counter (the arm64 generic timer scaled to ns), not the CPU's real TSC rate; only
-            # vcomp140 uses rdtsc (spin-wait timing, TODO 62); upgrade if code ever converts ticks with a measured rate
+            # shortcut: a 1 GHz counter (the arm64 generic timer scaled to ns), not the CPU's real TSC rate; vcomp140
+            # (spin-wait timing, TODO 62) and as64's eSlowScope copies use it, and AS64 calibrates those against QPC
+            # (calibrateSlowScopes); upgrade if code ever assumes a TSC rate without measuring it
             self.emit("{ uint64_t t_, f_; __asm__ volatile(\"mrs %0, cntvct_el0\\n mrs %1, cntfrq_el0\" : \"=r\"(t_), \"=r\"(f_)); "
                       "t_ = (uint64_t)((unsigned __int128)t_ * 1000000000u / f_); rax = (uint32_t)t_; rdx = t_ >> 32; }")
         elif m == "bswap":
@@ -1221,8 +1225,10 @@ class FnLifter:
             self.wr(ops[0], f"({{ uint32_t r_ = 0; for (int k_ = 0; k_ < {n}; k_++) r_ |= (uint32_t)(({X(ops[1])}.{f}[k_] >> {sh}) & 1) << k_; r_; }})", 4)
         elif m == "dpps":  # SSE4.1 (1.2.13 eMeshSwitch::ApplyBlend): products by imm[7:4], sum (0+1)+(2+3), to imm[3:0]
             imm = ops[2].imm
-            prod = " ".join(f"float p{k}_ = {'a_.f32[%d] * b_.f32[%d]' % (k, k) if imm >> (4 + k) & 1 else '0.0f'};" for k in range(4))
-            self.emit(f"{{ Xmm a_ = {d}, b_ = {s128(ops[1])}; {prod} float s_ = (p0_ + p1_) + (p2_ + p3_);"
+            # x86 NaN rule at each step (first NaN operand, quieted; else the default NaN), as mulps/addps
+            prod = " ".join(f"float p{k}_ = {'xnan2_f32(a_.f32[%d] * b_.f32[%d], a_.f32[%d], b_.f32[%d])' % (k, k, k, k) if imm >> (4 + k) & 1 else '0.0f'};" for k in range(4))
+            self.emit(f"{{ Xmm a_ = {d}, b_ = {s128(ops[1])}; {prod} float t0_ = xnan2_f32(p0_ + p1_, p0_, p1_),"
+                      f" t1_ = xnan2_f32(p2_ + p3_, p2_, p3_), s_ = xnan2_f32(t0_ + t1_, t0_, t1_);"
                       f" for (int k_ = 0; k_ < 4; k_++) {d}.f32[k_] = ({imm} >> k_) & 1 ? s_ : 0.0f; }}")
         elif m in ("roundss", "roundsd", "roundps", "roundpd"):
             imm = ops[2].imm

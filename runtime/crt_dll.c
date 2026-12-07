@@ -69,7 +69,7 @@ extern const uint64_t ACRT_LOCK, ACRT_UNLOCK, TZSET_NOLOCK, INVALID_PARAMETER, I
 // UCRT __stdio_common_vswprintf (options, buffer, count, format, locale, arglist): icuin77's Win32NumberFormat
 // _snwprintf(buf, 32, L"%.16f" / L"%I32d" / L"%I64d"). It runs the exe's common_vsprintf for wchar_t (its termination
 // and return value follow the options, LEGACY_VSPRINTF_NULL_TERMINATION here) with a __crt_cached_ptd_host built and
-// settled as the exe's __stdio_common_vswprintf_s does (0x140f575ec), without that one's _s checks.
+// settled as the exe's __stdio_common_vswprintf_s does (1.2.15 0x140fcf18c), without that one's _s checks.
 // shortcut: as64.exe has only the format_validation_base instantiation for wchar_t (the _s one), so an invalid format
 // goes to the invalid parameter handler where UCRT's plain vswprintf prints it as is; ICU passes only the three formats
 // above. Upgrade if another caller with free-form formats appears.
